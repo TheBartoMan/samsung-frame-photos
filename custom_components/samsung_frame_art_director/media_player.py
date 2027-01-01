@@ -150,6 +150,10 @@ class SamsungFrameMediaPlayer(CoordinatorEntity, MediaPlayerEntity):
         if not artwork:
             raise HomeAssistantError("Artwork is not in the tracked local library")
 
+        show = self._entry.runtime_data.show
+        if show is not None:
+            await show.async_show_file(artwork["path"])
+            return
         await self._client.async_upload_image(
             artwork["data"],
             matte=resolve_matte(self._entry.options),

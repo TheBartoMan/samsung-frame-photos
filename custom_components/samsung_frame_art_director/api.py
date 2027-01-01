@@ -23,9 +23,12 @@ from .file_access import (
     media_identifier,
     resolve_upload_source,
 )
+from .framing import upright_rgb
 from .preview_deadline import bound_preview_reads
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from homeassistant.core import HomeAssistant
 
 # Suppress local HTTPS cert warnings from TV endpoints during pairing/info calls
@@ -83,6 +86,10 @@ def _canonical_source_identity(hass: HomeAssistant, source: str) -> str:
         return str(resolve_upload_source(hass, source))
     except UnsafeLocalPathError:
         return os.path.realpath(os.path.expanduser(source))
+
+
+# Public name for the folder show, which compares the same identities.
+canonical_source_identity = _canonical_source_identity
 
 
 class AuthenticationRejectedError(Exception):
@@ -155,6 +162,12 @@ class SamsungFrameClient:
         self._token_persister = None
         # Image preprocessing preference: "crop" (center-crop) or "fit" (letterbox)
         self._resize_mode = "crop"
+        # Optional callback that frames and shows one local photo
+        self._show_file: Callable[[str], Awaitable[str | None]] | None = None
+
+    def set_show_file(self, show_file: Callable[[str], Awaitable[str | None]] | None) -> None:
+        """Frame library photos with this callback instead of sending them raw."""
+        self._show_file = show_file
 
     def set_db_path(self, path: str) -> None:
         self._db_path = path
@@ -989,12 +1002,15 @@ class SamsungFrameClient:
                             return False
                         continue
 
-                    await self.async_upload_image(
-                        artwork["data"],
-                        matte=matte,
-                        source_file=artwork["path"],
-                    )
-                    
+                    if self._show_file is not None:
+                        await self._show_file(artwork["path"])
+                    else:
+                        await self.async_upload_image(
+                            artwork["data"],
+                            matte=matte,
+                            source_file=artwork["path"],
+                        )
+
                     # Note: async_upload_image does not return ID easily in all paths, 
                     # but it DOES select the image after upload.
                     # So we are done!
@@ -1357,6 +1373,20 @@ class SamsungFrameClient:
             await asyncio.sleep(0.05)
             self._connected = False
 
+    async def async_is_awake(self) -> bool:
+        """Return False only when the TV says its screen is in standby."""
+
+        def _read() -> bool:
+            tv = self._make_tv(timeout=REACHABILITY_PROBE_TIMEOUT_SECONDS)
+            device = (tv.rest_device_info() or {}).get("device") or {}
+            return str(device.get("PowerState", "on")).lower() != "standby"
+
+        try:
+            return await self._async_run_blocking_contained(_read, REACHABILITY_PROBE_TIMEOUT_SECONDS)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Power state unknown for %s: %r", self._host, err)
+            return True
+
     async def async_get_artmode_status(self) -> str | None:
         """Return current Art Mode status as 'on'/'off'/None with best effort logging."""
         async with self._art_lock:
@@ -1651,7 +1681,7 @@ class SamsungFrameClient:
 
         def _process() -> bytes:
             with Image.open(io.BytesIO(image_bytes)) as im:  # type: ignore
-                im_converted = im.convert("RGB")
+                im_converted = upright_rgb(im)
 
                 target_w, target_h = 3840, 2160
                 src_w, src_h = im_converted.width, im_converted.height
@@ -1695,12 +1725,16 @@ class SamsungFrameClient:
 
     async def async_upload_image(
         self,
-        image_bytes: bytes,
+        image_bytes: bytes | Callable[[], Awaitable[bytes]],
         matte: str = "none",
         source_file: str | None = None,
         tags: str | None = None,
     ) -> str | None:
-        """Upload an image, select it, and return the TV content ID."""
+        """Upload an image, select it, and return the TV content ID.
+
+        A callable supplies a finished screen-sized JPEG, and runs only when the
+        TV does not already hold ``source_file``.
+        """
         if source_file:
             source_file = await asyncio.to_thread(
                 _canonical_source_identity,
@@ -1774,7 +1808,10 @@ class SamsungFrameClient:
             if existing_content_id:
                 return existing_content_id
 
-        processed = await self.async_preprocess_image(image_bytes)
+        if callable(image_bytes):
+            processed = await image_bytes()
+        else:
+            processed = await self.async_preprocess_image(image_bytes)
         _LOGGER.debug("Upload: processed image size=%s bytes for host=%s", len(processed), self._host)
 
         # Optional preflight removed to reduce chatter; rely on upload errors for feedback
@@ -1998,8 +2035,12 @@ class SamsungFrameClient:
         _LOGGER.info("Diagnostics(Art): %s", data)
         return data
 
-    async def async_cleanup_storage(self, max_items=50, only_integration_managed=True, max_age_days=None, preserve_current=True, dry_run=False):
-        """Perform storage cleanup."""
+    async def async_cleanup_storage(self, max_items=50, only_integration_managed=True, max_age_days=None, preserve_current=True, dry_run=False, stale_source=None):
+        """Perform storage cleanup.
+
+        ``stale_source`` reports whether a tracked source is out of date; such
+        pictures are removed whatever the limits say.
+        """
         # Read TV state and available list
         try:
             from samsungtvws import SamsungTVWS  # type: ignore
@@ -2142,6 +2183,17 @@ class SamsungFrameClient:
                 ordered = ordered[:excess]
             else:
                 ordered = []
+
+        if stale_source is not None:
+            stale = await asyncio.to_thread(
+                lambda: [cid for cid in to_consider if stale_source(db_rows[cid]["source_file"])]
+            )
+            if stale:
+                # Stale pictures count towards the limit, so fewer others go.
+                others = [cid for cid in ordered if cid not in stale]
+                if max_items is not None:
+                    others = others[: max(0, len(ordered) - len(stale))]
+                ordered = stale + others
 
         to_delete = ordered
         # Dedupe while preserving order

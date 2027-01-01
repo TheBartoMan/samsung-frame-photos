@@ -81,6 +81,7 @@ async def test_slideshow_cleanup_uses_configured_options(hass, dashboard_filter)
     """The scheduled slideshow applies the same configured cleanup policy."""
     client = MagicMock()
     client.async_get_artmode_status = AsyncMock(return_value="on")
+    client.async_is_awake = AsyncMock(return_value=True)
     client.async_rotate_art = AsyncMock(return_value=True)
     client.async_cleanup_storage = AsyncMock()
     entry = MockConfigEntry(

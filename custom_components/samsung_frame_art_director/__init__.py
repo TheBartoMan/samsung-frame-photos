@@ -8,15 +8,18 @@ import voluptuous as vol
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, ServiceValidationError
 
 from .const import (
+    ART_MODE_SETTLE_SECONDS,
+    CONF_CHANGE_TIMES,
     CONF_INBOX_DIR,
     CONF_LIBRARY_DIR,
     CONF_MATTE_COLOR,
     CONF_MATTE_ENABLED,
     CONF_MATTE_STYLE,
+    CONF_NEW_PHOTO_ON_ART_MODE,
     CONF_RESIZE_MODE,
     CONF_SLIDESHOW_ENABLED,
     CONF_SLIDESHOW_FILTER,
@@ -31,12 +34,14 @@ from .const import (
     DEFAULT_LIBRARY_DIR,
     DEFAULT_MATTE_COLOR,
     DEFAULT_MATTE_STYLE,
+    DEFAULT_NEW_PHOTO_ON_ART_MODE,
     DEFAULT_RESIZE_MODE,
     DEFAULT_SLIDESHOW_INTERVAL,
     DOMAIN,
     MATTE_STYLE_NONE,
     SLIDESHOW_SOURCE_FOLDER,
     SLIDESHOW_SOURCE_TAGS,
+    parse_change_times,
     resolve_matte,
 )
 from .database import async_prepare_entry_database
@@ -45,6 +50,7 @@ from .file_access import (
     is_local_media_identifier,
     resolve_upload_source,
 )
+from .folder_show import FolderShow
 from .ip_control_actions import (
     IP_CONTROL_ACTIONS,
     async_execute_ip_control_action,
@@ -72,6 +78,7 @@ async def async_setup(hass: HomeAssistant, config) -> bool:
     return True
 
 
+ART_MODE_ON = ("on", "true", "1")
 PLATFORMS = ["media_player", "number", "switch", "select", "text", "image", "sensor"]
 
 _LOGGER = logging.getLogger(__name__)
@@ -554,8 +561,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             matte = resolve_matte(target.entry.options)
             try:
                 if source == "folder":
-                    path = requested_path or target.entry.options.get(CONF_LIBRARY_DIR) or DEFAULT_LIBRARY_DIR
-                    success = await client.async_rotate_from_folder(path, matte=matte)
+                    success = await _async_show_from_folder(target.entry, requested_path)
                     if success:
                         _LOGGER.info("rotate_art_now(folder) success on host=%s", getattr(client, "host", "?"))
                     else:
@@ -894,11 +900,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
         new_data = {**entry.data, "token": client.token}
         hass.config_entries.async_update_entry(entry, data=new_data)
 
-    entry.runtime_data = SamsungFrameRuntimeData(client=client)
+    show = FolderShow(hass, entry, client)
+    client.set_show_file(show.async_show_file)
+    entry.runtime_data = SamsungFrameRuntimeData(client=client, show=show, look=show.settings.key)
 
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         await _reload_slideshow_timer(hass, entry)
+        _reload_change_times(hass, entry)
+        _watch_art_mode(hass, entry)
     except Exception:
         try:
             await client.async_disconnect()
@@ -924,8 +934,129 @@ async def async_update_options(hass: HomeAssistant, entry: SamsungFrameConfigEnt
     # Reload slideshow timer directly
     await _reload_slideshow_timer(hass, entry)
 
+    _reload_change_times(hass, entry)
+
+    runtime = entry.runtime_data
+    if runtime.show is not None and runtime.show.settings.key != runtime.look:
+        runtime.look = runtime.show.settings.key
+        entry.async_create_background_task(hass, _async_apply_new_look(entry), "samsung_frame_new_look")
+
     # We do NOT request a config entry reload, which prevents the "unavailable" blip.
     # Note: If you add options that require restart (like mac address), handle them here.
+
+
+async def _async_art_on_screen(client) -> bool:
+    """Ask the TV itself whether art is showing on a screen that is awake."""
+    try:
+        if await client.async_get_artmode_status() not in ART_MODE_ON:
+            return False
+        # Changing the picture could light up a screen that has gone to sleep.
+        return await client.async_is_awake()
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug("Could not read the Art Mode status: %r", err)
+        return False
+
+
+async def _async_show_from_folder(entry: SamsungFrameConfigEntry, folder: str | None = None) -> bool:
+    """Show the next framed photo, then tidy the TV."""
+    show = entry.runtime_data.show
+    success = await show.async_show_next(folder)
+    if success:
+        try:
+            await show.async_cleanup(_cleanup_params(entry))
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Tidying the TV failed: %s", err)
+    return success
+
+
+async def _async_change_photo(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> bool:
+    """Show a new photo now, if art is on screen, and restart the slideshow."""
+    runtime = entry.runtime_data
+    if runtime.slideshow_running or not await _async_art_on_screen(runtime.client):
+        return False
+    runtime.slideshow_running = True
+    success = False
+    try:
+        success = await _async_show_from_folder(entry)
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning("Could not show a new photo: %s", err)
+    finally:
+        runtime.slideshow_running = False
+    if success:
+        runtime.change_due = False
+    # Give this photo its full time before the slideshow moves on.
+    if entry.runtime_data is runtime:
+        await _reload_slideshow_timer(hass, entry)
+    return success
+
+
+def _reload_change_times(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> None:
+    """Change the photo at the chosen times of day."""
+    from homeassistant.helpers.event import async_track_time_change
+
+    runtime = entry.runtime_data
+    while runtime.time_unsubs:
+        runtime.time_unsubs.pop()()
+    times = parse_change_times(entry.options.get(CONF_CHANGE_TIMES))
+    if not times:
+        runtime.change_due = False
+
+    async def _at_time(_now) -> None:
+        runtime.change_due = True
+        await _async_change_photo(hass, entry)
+
+    for hour, minute in times:
+        runtime.time_unsubs.append(async_track_time_change(hass, _at_time, hour=hour, minute=minute, second=0))
+
+
+def _watch_art_mode(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> None:
+    """Show a new photo whenever Art Mode starts."""
+    from homeassistant.helpers.event import async_call_later
+
+    runtime = entry.runtime_data
+    coordinator = runtime.coordinator
+    if coordinator is None:
+        return
+
+    def _is_on() -> bool:
+        return coordinator.last_update_success and (coordinator.data or {}).get("status") in ART_MODE_ON
+
+    was_on = _is_on()
+    cancel = None
+
+    async def _show(_now) -> None:
+        nonlocal cancel
+        cancel = None
+        await _async_change_photo(hass, entry)
+
+    @callback
+    def _changed() -> None:
+        nonlocal was_on, cancel
+        is_on, before = _is_on(), was_on
+        was_on = is_on
+        if cancel and not is_on:
+            cancel()
+            cancel = None
+        wanted = runtime.change_due or entry.options.get(
+            CONF_NEW_PHOTO_ON_ART_MODE, DEFAULT_NEW_PHOTO_ON_ART_MODE
+        )
+        if is_on and not before and not cancel and wanted:
+            cancel = async_call_later(hass, ART_MODE_SETTLE_SECONDS, _show)
+
+    @callback
+    def _stop() -> None:
+        if cancel:
+            cancel()
+
+    entry.async_on_unload(coordinator.async_add_listener(_changed))
+    entry.async_on_unload(_stop)
+
+
+async def _async_apply_new_look(entry: SamsungFrameConfigEntry) -> None:
+    """Redraw the picture on screen after the mount is changed."""
+    runtime = entry.runtime_data
+    if await _async_art_on_screen(runtime.client):
+        await runtime.show.async_refresh_current()
 
 
 async def _reload_slideshow_timer(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> None:
@@ -973,13 +1104,8 @@ async def _run_slideshow_job(hass: HomeAssistant, entry: SamsungFrameConfigEntry
 async def _do_slideshow_rotation(hass: HomeAssistant, entry: ConfigEntry, client) -> None:
     """Perform a single slideshow rotation (guarded by ``_run_slideshow_job``)."""
     # Check if TV is in Art Mode. Do not interrupt movies or wake a fully powered off TV.
-    try:
-        status = await client.async_get_artmode_status()
-        if status not in ("on", "true", "1"):
-            _LOGGER.debug("Slideshow skipped: TV is not in Art Mode (status=%s)", status)
-            return
-    except Exception as e:
-        _LOGGER.debug("Slideshow skipped: Could not determine Art Mode status: %s", e)
+    if not await _async_art_on_screen(client):
+        _LOGGER.debug("Slideshow skipped: no art on screen")
         return
 
     source_type = entry.options.get(CONF_SLIDESHOW_SOURCE_TYPE, SLIDESHOW_SOURCE_FOLDER)
@@ -1021,15 +1147,10 @@ async def _do_slideshow_rotation(hass: HomeAssistant, entry: ConfigEntry, client
         return
     # --------------------------------------------
 
-    library_dir = entry.options.get(CONF_LIBRARY_DIR) or DEFAULT_LIBRARY_DIR
-
-    # Fallback if filter is empty but path exists (legacy)
-    if not filter_val and source_type == SLIDESHOW_SOURCE_FOLDER:
-        filter_val = entry.options.get(CONF_SLIDESHOW_SOURCE_PATH, library_dir)
-
     if source_type == SLIDESHOW_SOURCE_FOLDER:
-        path = filter_val or library_dir
-        await client.async_rotate_from_folder(path, matte=matte)
+        # Shows the next photo and tidies the TV itself.
+        await _async_show_from_folder(entry, filter_val or None)
+        return
     elif source_type == SLIDESHOW_SOURCE_TAGS:
         tags = [t.strip() for t in filter_val.split(",")] if filter_val else []
         if tags:
@@ -1056,6 +1177,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     if runtime.timer_unsub:
         runtime.timer_unsub()
         runtime.timer_unsub = None
+    while runtime.time_unsubs:
+        runtime.time_unsubs.pop()()
 
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:

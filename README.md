@@ -16,6 +16,25 @@ Control your Samsung Frame TV's Art Mode directly from Home Assistant. Upload lo
 
 ---
 
+## Framed photo folder
+
+Put photos in `/media/frame/library` (subfolders are fine). That is all you need to do.
+
+- Portraits are shown in pairs, landscapes singly, each in a mount drawn around the whole photo.
+- JPEG, PNG, WebP and iPhone HEIC photos are supported and turned the right way up. Originals are only read.
+- Every photo is shown before any repeats. Deleted or replaced photos are removed from the TV.
+
+| Entity | What it does |
+| --- | --- |
+| Mount Colour | Eight colours, Auto, Custom, or No mount |
+| Custom Mount Colour | Your own colour, such as `#335544` |
+| Pair Portraits | Show portraits side by side |
+| New Photo on Art Mode | Change the photo when Art Mode starts |
+| Slideshow Enabled / Interval | Change it every so many minutes |
+| Change Photo At | Change it at set times, such as `08:00, 18:00` |
+
+This version builds on [Samsung Frame Art Director](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration) by janstrm, used under the MIT License.
+
 ## 📋 Prerequisites
 
 - **Home Assistant** (Core, Supervised, or OS)
