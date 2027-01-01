@@ -134,11 +134,11 @@ class FolderShow:
         if self._detector_checked:
             return
         self._detector_checked = True
-        from homeassistant.requirements import RequirementsNotFound, async_process_requirements
+        from homeassistant.requirements import async_process_requirements
 
         try:
-            await async_process_requirements(self._hass, DOMAIN, [FACE_REQUIREMENT], False)
-        except RequirementsNotFound as err:
+            await async_process_requirements(self._hass, DOMAIN, [FACE_REQUIREMENT])
+        except Exception as err:  # noqa: BLE001 - photos must show without it
             _LOGGER.warning("The face detector could not be installed: %s", err)
 
     async def async_show_next(self, folder: str | None = None) -> bool:

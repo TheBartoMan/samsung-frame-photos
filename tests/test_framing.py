@@ -513,6 +513,13 @@ async def test_offline_folder_never_empties_the_tv(hass, folder, show, tv):
     assert len(mine(tv)) == 2
 
 
+async def test_photos_show_even_if_the_detector_cannot_be_installed(hass, folder, show, tv):
+    photo(str(folder / "a.jpg"))
+    with patch("homeassistant.requirements.async_process_requirements", side_effect=RuntimeError("offline")):
+        assert await _async_change_photo(hass, show.entry)
+    assert tv.count == 1
+
+
 async def test_limit_still_applies(hass, folder, show, tv):
     hass.config_entries.async_update_entry(show.entry, options={**show.entry.options, "cleanup_max_items": 3})
     for index in range(8):
