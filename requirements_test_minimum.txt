@@ -3,3 +3,4 @@ pytest-cov==5.0.0
 pytest-socket==0.7.0
 ruff==0.16.4
 samsungtvws[async,encrypted]==3.0.5
+pillow-heif==0.22.0

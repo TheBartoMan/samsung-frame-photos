@@ -9,7 +9,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 from PIL import Image, ImageCms
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
@@ -21,6 +20,7 @@ from custom_components.samsung_frame_art_director import (
     async_update_options,
 )
 from custom_components.samsung_frame_art_director.api import SamsungFrameClient
+from custom_components.samsung_frame_art_director.compat import create_entry_coordinator
 from custom_components.samsung_frame_art_director.const import (
     CONF_CHANGE_TIMES,
     CONF_LIBRARY_DIR,
@@ -428,7 +428,9 @@ def watched(hass):
     client.async_get_artmode_status = AsyncMock(return_value="on")
     client.async_is_awake = AsyncMock(return_value=True)
     run = MagicMock(async_show_next=AsyncMock(return_value=True), async_cleanup=AsyncMock())
-    coordinator = DataUpdateCoordinator(hass, MagicMock(), name="t", config_entry=entry)
+    coordinator = create_entry_coordinator(
+        hass, MagicMock(), entry, name="t", update_method=AsyncMock(), update_interval=None
+    )
     coordinator.data = {"status": "off"}
     entry.runtime_data = SamsungFrameRuntimeData(client=client, show=run, coordinator=coordinator)
 

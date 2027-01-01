@@ -34,4 +34,5 @@ jobs:
           # brands: we ship local brand images (custom_components/.../brand/, HA
           # 2026.3+) instead of registering in the home-assistant/brands repo, so
           # the HACS brands (repo) check is intentionally skipped.
-          ignore: brands
+          # topics: repository labels only matter for the default store listing.
+          ignore: brands topics

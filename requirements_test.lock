@@ -228,6 +228,8 @@ paho-mqtt==2.1.0
     # via pytest-homeassistant-custom-component
 pillow==12.3.0
     # via homeassistant
+pillow-heif==1.8.1
+    # via -r requirements_test.txt
 pip==26.2.1
     # via pipdeptree
 pipdeptree==2.26.1
