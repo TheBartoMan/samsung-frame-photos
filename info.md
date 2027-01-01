@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration/main/custom_components/samsung_frame_art_director/icon.png" alt="Samsung Frame Art Director" width="160"/>
+  <img src="https://raw.githubusercontent.com/TheBartoMan/samsung-frame-photos/main/custom_components/samsung_frame_art_director/icon.png" alt="Samsung Frame Art Director" width="160"/>
 </p>
 
 # Samsung Frame Art Director
@@ -38,7 +38,7 @@ Replace `media_player.your_frame_tv` with the media-player entity created for yo
 - Browse and display your local art through Home Assistant Media
 - Pair Samsung IP Control for explicit power-on, power-off, and reboot actions
 - Clean up integration-managed images in the TV's internal storage
-- Use the included [gallery dashboard](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration/blob/main/examples/dashboard.yaml)
+- Use the included [gallery dashboard](https://github.com/TheBartoMan/samsung-frame-photos/blob/main/examples/dashboard.yaml)
 
 ## Optional cloud image tagging
 
@@ -54,8 +54,8 @@ The full image leaves Home Assistant when you use cloud tagging. Your provider m
 
 ## Documentation and support
 
-- Read the [complete setup and action reference](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration#readme)
-- Use the [testing dashboard](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration/blob/main/examples/testing_dashboard.yaml) to exercise common entities and actions
-- Review [open issues](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration/issues) or submit a bug report with your TV model, Home Assistant version, integration version, and filtered logs
+- Read the [complete setup and action reference](https://github.com/TheBartoMan/samsung-frame-photos#readme)
+- Use the [testing dashboard](https://github.com/TheBartoMan/samsung-frame-photos/blob/main/examples/testing_dashboard.yaml) to exercise common entities and actions
+- Review [open issues](https://github.com/TheBartoMan/samsung-frame-photos/issues) or submit a bug report with your TV model, Home Assistant version, integration version, and filtered logs
 
 This project is not affiliated with Samsung. It uses the TV's internal WebSocket and Art Mode APIs.
