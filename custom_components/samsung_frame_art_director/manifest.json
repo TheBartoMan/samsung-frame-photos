@@ -5,7 +5,7 @@
     "wake_on_lan"
   ],
   "codeowners": [
-    "@janstrm"
+    "@TheBartoMan"
   ],
   "config_flow": true,
   "dependencies": [
@@ -17,9 +17,9 @@
       "hostname": "samsung*"
     }
   ],
-  "documentation": "https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration",
+  "documentation": "https://github.com/TheBartoMan/samsung-frame-photos",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration/issues",
+  "issue_tracker": "https://github.com/TheBartoMan/samsung-frame-photos/issues",
   "loggers": [
     "samsungtvws"
   ],

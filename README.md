@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration/main/custom_components/samsung_frame_art_director/icon.png" alt="Samsung Frame Art Director" width="200" style="border-radius:20px"/>
+  <img src="https://raw.githubusercontent.com/TheBartoMan/samsung-frame-photos/main/custom_components/samsung_frame_art_director/icon.png" alt="Samsung Frame Art Director" width="200" style="border-radius:20px"/>
 </p>
 
 # 🖼️ Samsung Frame Art Director
@@ -7,10 +7,10 @@
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Latest release](https://img.shields.io/github/v/release/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration)](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration/releases/latest)
-[![Tests](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration/actions/workflows/test.yml/badge.svg)](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration/actions/workflows/test.yml)
+[![Latest release](https://img.shields.io/github/v/release/TheBartoMan/samsung-frame-photos)](https://github.com/TheBartoMan/samsung-frame-photos/releases/latest)
+[![Tests](https://github.com/TheBartoMan/samsung-frame-photos/actions/workflows/test.yml/badge.svg)](https://github.com/TheBartoMan/samsung-frame-photos/actions/workflows/test.yml)
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=janstrm&repository=Home-Assistant-Samsung-Frame-Art-Director-Integration&category=integration)
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=TheBartoMan&repository=samsung-frame-photos&category=integration)
 
 Control your Samsung Frame TV's Art Mode directly from Home Assistant. Upload local images or fetch them from trusted HTTP(S) URLs with automatic resizing, rotate art on a schedule, manage TV storage, and build gallery dashboards. Optional cloud classification through Google Gemini, OpenAI, or Anthropic can auto-tag images placed in an inbox folder.
 
@@ -65,7 +65,7 @@ Use the **Open in Home Assistant** button above. If you prefer to add the reposi
 
 1. Open HACS in Home Assistant.
 2. Open the three-dot menu and select **Custom repositories**.
-3. Add `https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration` as an **Integration**.
+3. Add `https://github.com/TheBartoMan/samsung-frame-photos` as an **Integration**.
 4. Open **Samsung Frame Art Director** and select **Download**.
 5. Restart Home Assistant.
 6. Open **Settings → Devices & services**, select **Add integration**, and search for **Samsung Frame Art Director**.
@@ -550,7 +550,7 @@ Check HA logs filtered by `samsung_frame_art_director` for detailed error messag
 ## 🤝 Contributing
 
 Contributions, issues, and feature requests are welcome!
-Feel free to check the [issues page](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration/issues).
+Feel free to check the [issues page](https://github.com/TheBartoMan/samsung-frame-photos/issues).
 
 > **Working on the code?** See [`CONTRIBUTING.md`](CONTRIBUTING.md) for development setup and checks. Read [`ARCHITECTURE.md`](ARCHITECTURE.md) before changing the TV API fallback logic; it explains the module layout, SQLite data model, key control flows, and design constraints.
 
