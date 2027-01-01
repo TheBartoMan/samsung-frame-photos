@@ -1,6 +1,6 @@
 {
   "domain": "samsung_frame_art_director",
-  "name": "Samsung Frame Art Director",
+  "name": "Samsung Frame Photos",
   "after_dependencies": [
     "wake_on_lan"
   ],
