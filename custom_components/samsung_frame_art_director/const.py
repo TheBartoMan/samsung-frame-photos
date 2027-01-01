@@ -96,7 +96,10 @@ DEFAULT_ENABLE_ART_SETTINGS = True
 # Framing of photos shown from the library folder
 CONF_MOUNT_COLOR = "mount_color"
 CONF_MOUNT_CUSTOM = "mount_custom_color"
-CONF_PAIR_PORTRAITS = "pair_portraits"
+CONF_PAIR_PORTRAITS = "pair_portraits"  # Replaced by the setting below
+CONF_PORTRAITS_TOGETHER = "portraits_together"
+PORTRAITS_TOGETHER_OPTIONS = ["1", "2", "3"]
+DEFAULT_PORTRAITS_TOGETHER = "3"
 CONF_NEW_PHOTO_ON_ART_MODE = "new_photo_on_art_mode"
 DEFAULT_NEW_PHOTO_ON_ART_MODE = True
 CONF_CHANGE_TIMES = "change_times"
@@ -161,6 +164,14 @@ def parse_change_times(value: str | None) -> list[tuple[int, int]]:
         return []
     found = (part.strip().split(":") for part in value.split(",") if part.strip())
     return sorted({(int(hour), int(minute)) for hour, minute in found})
+
+
+def portraits_together(options) -> str:
+    """Return how many portraits share a screen, honouring the older switch."""
+    chosen = options.get(CONF_PORTRAITS_TOGETHER)
+    if chosen in PORTRAITS_TOGETHER_OPTIONS:
+        return chosen
+    return "1" if options.get(CONF_PAIR_PORTRAITS) is False else DEFAULT_PORTRAITS_TOGETHER
 
 
 def resolve_matte(options) -> str:

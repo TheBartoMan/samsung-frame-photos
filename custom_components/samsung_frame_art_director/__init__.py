@@ -10,6 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, ServiceValidationError
+from homeassistant.helpers import entity_registry as er
 
 from .const import (
     ART_MODE_SETTLE_SECONDS,
@@ -900,6 +901,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
         new_data = {**entry.data, "token": client.token}
         hass.config_entries.async_update_entry(entry, data=new_data)
 
+    # The Pair Portraits switch became the Portraits Together setting.
+    registry = er.async_get(hass)
+    if old := registry.async_get_entity_id("switch", DOMAIN, f"{entry.entry_id}_pair_portraits"):
+        registry.async_remove(old)
     show = FolderShow(hass, entry, client)
     client.set_show_file(show.async_show_file)
     entry.runtime_data = SamsungFrameRuntimeData(client=client, show=show, look=show.settings.key)
@@ -909,6 +914,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
         await _reload_slideshow_timer(hass, entry)
         _reload_change_times(hass, entry)
         _watch_art_mode(hass, entry)
+        show.prepare_soon()
     except Exception:
         try:
             await client.async_disconnect()
@@ -966,6 +972,7 @@ async def _async_show_from_folder(entry: SamsungFrameConfigEntry, folder: str | 
             await show.async_cleanup(_cleanup_params(entry))
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Tidying the TV failed: %s", err)
+        show.prepare_soon()
     return success
 
 

@@ -16,13 +16,15 @@ from .const import (
     CONF_LIBRARY_DIR,
     CONF_MOUNT_COLOR,
     CONF_MOUNT_CUSTOM,
-    CONF_PAIR_PORTRAITS,
     CONF_RESIZE_MODE,
     DB_DIR,
     DEFAULT_LIBRARY_DIR,
     DEFAULT_RESIZE_MODE,
+    DOMAIN,
+    portraits_together,
     resolve_matte,
 )
+from .faces import FACE_REQUIREMENT, find_people
 from .file_access import UnsafeLocalPathError, ensure_allowed_local_path
 from .framing import (
     DEFAULT_MOUNT,
@@ -46,7 +48,7 @@ def frame_settings(options) -> FrameSettings:
     return FrameSettings(
         mount=options.get(CONF_MOUNT_COLOR, DEFAULT_MOUNT),
         custom=options.get(CONF_MOUNT_CUSTOM, ""),
-        pair=options.get(CONF_PAIR_PORTRAITS, True),
+        together=int(portraits_together(options)),
         resize=options.get(CONF_RESIZE_MODE, DEFAULT_RESIZE_MODE),
     )
 
@@ -59,6 +61,8 @@ class FolderShow:
         self._entry = entry
         self._client = client
         self._framers: dict[str, FolderFramer] = {}
+        self._detector_checked = False
+        self._preparing: asyncio.Task | None = None
         self._lock = asyncio.Lock()
 
     @property
@@ -87,7 +91,7 @@ class FolderShow:
             if path not in self._framers:
                 name = hashlib.sha256(path.encode()).hexdigest()[:8]
                 state = self._hass.config.path(DB_DIR, f"photo_order_{self._entry.entry_id}_{name}.json")
-                self._framers[path] = FolderFramer(path, state, self._allowed)
+                self._framers[path] = FolderFramer(path, state, self._allowed, find_people)
             return self._framers[path]
 
         return await asyncio.to_thread(_create)
@@ -96,7 +100,9 @@ class FolderShow:
         settings = self.settings
 
         async def _draw() -> bytes:
-            return await asyncio.to_thread(render, [photo.path for photo in item.photos], settings)
+            return await asyncio.to_thread(
+                render, [photo.path for photo in item.photos], settings, [photo.people for photo in item.photos]
+            )
 
         return await self._client.async_upload_image(
             _draw,
@@ -105,9 +111,41 @@ class FolderShow:
             source_file=framer.identity(item, settings),
         )
 
+    def prepare_soon(self) -> None:
+        """Start preparing new portraits unless that is already under way."""
+        if self._preparing is None or self._preparing.done():
+            self._preparing = self._entry.async_create_background_task(
+                self._hass, self.async_prepare(), "samsung_frame_prepare"
+            )
+
+    async def async_prepare(self) -> None:
+        """Get new portraits ready in the background, a few at a time."""
+        if self.settings.together < 3 or not self.settings.framed:
+            return
+        await self._async_install_detector()
+        while (framer := await self._async_framer()) is not None:
+            await asyncio.to_thread(framer.plan, self.settings)
+            if not framer.pending:
+                return
+            await asyncio.sleep(1)
+
+    async def _async_install_detector(self) -> None:
+        """Install the face detector once; without it nothing is cropped."""
+        if self._detector_checked:
+            return
+        self._detector_checked = True
+        from homeassistant.requirements import RequirementsNotFound, async_process_requirements
+
+        try:
+            await async_process_requirements(self._hass, DOMAIN, [FACE_REQUIREMENT], False)
+        except RequirementsNotFound as err:
+            _LOGGER.warning("The face detector could not be installed: %s", err)
+
     async def async_show_next(self, folder: str | None = None) -> bool:
         """Show the next photo or pair. Unreadable photos are skipped."""
         async with self._lock:
+            if self.settings.together == 3:
+                await self._async_install_detector()
             if (framer := await self._async_framer(folder)) is None:
                 return False
             for _ in range(MAX_ATTEMPTS):

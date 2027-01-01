@@ -36,17 +36,21 @@ from custom_components.samsung_frame_art_director.framing import (
     MOUNT_CUSTOM,
     MOUNT_NONE,
     MOUNT_OPTIONS,
+    TRIO_BORDER,
+    TRIO_SIZE,
     FolderFramer,
     FrameSettings,
     FramingError,
     Photo,
+    crop_to,
     pair_by_date,
     parse_hex,
     render,
 )
 from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
 
-FRAMED = FrameSettings()
+FRAMED = FrameSettings(together=2)
+THREES = FrameSettings(together=3)
 
 
 def photo(path, size=(300, 400), color=(200, 60, 40), *, taken=None, orientation=None, old=True, **save):
@@ -204,7 +208,7 @@ def test_pairing_waits_for_a_copy_to_finish_and_can_be_off(folder):
     photo(str(folder / "b.jpg"))
     assert {item.key for item in framer(folder).plan(FRAMED)} == {"a.jpg", "b.jpg"}
     with patch("custom_components.samsung_frame_art_director.framing.SETTLE_SECONDS", -1):
-        assert {item.key for item in framer(folder).plan(FrameSettings(pair=False))} == {"a.jpg", "b.jpg"}
+        assert {item.key for item in framer(folder).plan(FrameSettings(together=1))} == {"a.jpg", "b.jpg"}
         assert {item.key for item in framer(folder).plan(FRAMED)} == {"a.jpg|b.jpg"}
 
 
@@ -216,6 +220,139 @@ def test_folder_ignores_what_is_not_a_photo(folder):
     (folder / "clip.mov").write_bytes(b"x")
     (folder / "bad.jpg").write_bytes(b"x")
     assert [found.rel for found in framer(folder).scan()] == ["ok.jpg"]
+
+
+# -- three together -----------------------------------------------------------
+def test_three_have_one_even_border(tmp_path):
+    paths = []
+    for index, color in enumerate(((220, 20, 20), (20, 180, 20), (20, 20, 220))):
+        paths.append(str(tmp_path / f"{index}.jpg"))
+        photo(paths[-1], (600, 800), color)
+    picture = opened(render(paths, FrameSettings("White")))
+    row = [max(picture.getpixel((x, 1080))) - min(picture.getpixel((x, 1080))) > 90 for x in range(3840)]
+    edges = [x for x in range(1, 3840) if row[x] != row[x - 1]]
+    column = [max(picture.getpixel((1920, y))) - min(picture.getpixel((1920, y))) > 90 for y in range(2160)]
+    top, bottom = column.index(True), 2160 - column[::-1].index(True)
+    spaces = [edges[0], edges[2] - edges[1], edges[4] - edges[3], 3840 - edges[5], top, 2160 - bottom]
+    assert all(abs(space - TRIO_BORDER) <= 3 for space in spaces), spaces
+    assert TRIO_SIZE[0] * 3 + TRIO_BORDER * 4 == 3840
+
+
+def test_crop_never_zooms_and_moves_only_as_far_as_needed():
+    shape = TRIO_SIZE[0] / TRIO_SIZE[1]
+    width = 800 * shape
+    middle = crop_to(600, 800, shape, None)
+    assert middle == pytest.approx(((600 - width) / 2, 0, (600 + width) / 2, 800))
+    assert crop_to(600, 800, shape, (0.4, 0.1, 0.6, 0.3)) == middle  # already safe: not moved
+    for people in ((0.0, 0.2, 0.3, 0.4), (0.7, 0.2, 1.0, 0.4), (0.05, 0.0, 0.8, 0.9)):
+        left, top, right, bottom = crop_to(600, 800, shape, people)
+        assert (top, bottom) == (0, 800) and right - left == pytest.approx(width)
+        assert left <= people[0] * 600 + 1e-6 and right >= people[2] * 600 - 1e-6
+    assert crop_to(600, 800, shape, (0.02, 0.2, 0.98, 0.4)) is None
+    tall = crop_to(450, 1000, shape, (0.3, 0.0, 0.6, 0.1))
+    assert tall[1] == 0 and tall[2] - tall[0] == 450
+
+
+def people_from(answers):
+    return lambda paths: [answers.get(os.path.basename(path)) for path in paths]
+
+
+def test_people_at_the_edge_stay_in_the_picture(folder, settled):
+    for index in range(3):
+        path = folder / f"{index}.jpg"
+        image = Image.new("RGB", (600, 800), (90, 90, 90))
+        image.paste((250, 0, 0), (0, 300, 60, 400))  # someone at the far left
+        image.save(path, quality=95, subsampling=0)
+    show = FolderFramer(str(folder), str(folder / ".s"), None, people_from({"1.jpg": [0.0, 0.3, 0.2, 0.6]}))
+    (item,) = show.plan(THREES)
+    picture = opened(render([p.path for p in item.photos], THREES, [p.people for p in item.photos]))
+
+    def red_columns(slot):
+        left = TRIO_BORDER + slot * (TRIO_SIZE[0] + TRIO_BORDER)
+        pixels = (picture.getpixel((left + x, TRIO_BORDER + 810)) for x in range(TRIO_SIZE[0]))
+        return sum(red > 150 and green < 80 for red, green, _ in pixels)
+
+    assert red_columns(1) > 90  # all of them, minus the shadow at the edge
+    assert red_columns(0) == red_columns(2) == 0  # the same crop without a face
+
+
+def test_threes_spread_people_and_whole_folder(folder, settled):
+    for index in range(5):
+        photo(str(folder / f"{index}.jpg"), taken=f"2026:05:0{index + 1} 10:00:00")
+    photo(str(folder / "Whole" / "w.jpg"))
+    photo(str(folder / "wide.jpg"), (400, 300))
+    find = people_from({"1.jpg": [0.01, 0.2, 0.99, 0.5]})
+    show = FolderFramer(str(folder), str(folder.parent / "s.json"), None, find)
+    assert {item.key for item in show.plan(THREES)} == {"0.jpg|2.jpg|3.jpg", "1.jpg|Whole/w.jpg", "4.jpg", "wide.jpg"}
+    # A sixth and seventh: the spare becomes a pair, then a three.
+    photo(str(folder / "5.jpg"), taken="2026:05:06 10:00:00")
+    assert "4.jpg|5.jpg" in {item.key for item in show.plan(THREES)}
+    photo(str(folder / "6.jpg"), taken="2026:05:07 10:00:00")
+    again = FolderFramer(str(folder), str(folder.parent / "s.json"), None, find)
+    assert {"0.jpg|2.jpg|3.jpg", "4.jpg|5.jpg|6.jpg"} <= {item.key for item in again.plan(THREES)}
+    # Trying two together and going back changes nothing.
+    again.plan(FRAMED)
+    assert "0.jpg|2.jpg|3.jpg" in {item.key for item in again.plan(THREES)}
+
+
+def test_people_are_looked_for_once_and_in_small_batches(folder, settled):
+    calls = []
+
+    def find(paths):
+        calls.append(len(paths))
+        return [None] * len(paths)
+
+    for index in range(20):
+        photo(str(folder / f"{index:02}.jpg"))
+    show = FolderFramer(str(folder), str(folder.parent / "s.json"), None, find)
+    items = show.plan(THREES)
+    assert show.pending == 12 and all(len(item.photos) == 1 for item in items)
+    while show.pending:
+        items = show.plan(THREES)
+    assert sorted(len(item.photos) for item in items) == [2] + [3] * 6
+    assert sum(calls) == 20
+    FolderFramer(str(folder), str(folder.parent / "s.json"), None, find).plan(THREES)
+    assert sum(calls) == 20
+
+
+def test_without_a_working_detector_nothing_is_cropped(folder, settled):
+    def broken(_paths):
+        raise RuntimeError("illegal instruction")
+
+    for index in range(4):
+        photo(str(folder / f"{index}.jpg"))
+    show = FolderFramer(str(folder), str(folder.parent / "s.json"), None, broken)
+    assert [len(item.photos) for item in show.plan(THREES)] == [2, 2]
+
+
+def test_detector_process(tmp_path):
+    from custom_components.samsung_frame_art_director import faces
+
+    assert faces.keep_box([[100, 100, 200, 200], [700, 150, 800, 250]], 1000, 1000) == (0.04, 0.03, 0.86, 0.3)
+    photo(str(tmp_path / "a.jpg"))
+    (tmp_path / "bad.jpg").write_bytes(b"x")
+    worker = tmp_path / "face_worker.py"
+    worker.write_text(
+        "import json,sys\n"
+        "while line := sys.stdin.buffer.readline():\n"
+        "    size = json.loads(line); sys.stdin.buffer.read(size['width'] * size['height'])\n"
+        "    print(json.dumps([[30, 40, 60, 80]]))\n"
+    )
+    with patch.object(faces, "__file__", str(tmp_path / "faces.py")):
+        found = faces.find_people([str(tmp_path / "bad.jpg"), str(tmp_path / "a.jpg")])
+        assert found[0] is None and found[1] == (0.04, 0.03, 0.26, 0.25)
+        worker.write_text("import os; os.abort()")
+        with pytest.raises(faces.FacesUnavailable):
+            faces.find_people([str(tmp_path / "a.jpg")])
+
+
+def test_pairs_saved_by_the_first_version_are_kept(folder, settled):
+    for name in "abcd":
+        photo(str(folder / f"{name}.jpg"))
+    saved = folder.parent / "s.json"
+    saved.write_text('{"pairs": [["a.jpg", "d.jpg"]], "shown": ["a.jpg|d.jpg"], "last": "a.jpg|d.jpg"}')
+    show = FolderFramer(str(folder), str(saved))
+    assert {item.key for item in show.plan(FRAMED)} == {"a.jpg|d.jpg", "b.jpg|c.jpg"}
 
 
 # -- order -----------------------------------------------------------------
@@ -523,6 +660,7 @@ async def test_the_whole_app_running_in_home_assistant(hass, folder, tv, tmp_pat
         options={CONF_LIBRARY_DIR: str(folder), "enable_art_mode_settings": False, "inbox_dir": str(tmp_path / "config" / "in")},
     )
     entry.add_to_hass(hass)
+    er.async_get(hass).async_get_or_create("switch", DOMAIN, f"{entry.entry_id}_pair_portraits", config_entry=entry)
     with patch.object(SamsungFrameClient, "async_connect_and_pair", AsyncMock()):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
@@ -530,7 +668,8 @@ async def test_the_whole_app_running_in_home_assistant(hass, folder, tv, tmp_pat
     ids = {e.unique_id.removeprefix(f"{entry.entry_id}_"): e.entity_id for e in registry.entities.values()}
     assert hass.states.get(ids["mount_color"]).state == "Off-white"
     assert hass.states.get(ids["new_photo_on_art_mode"]).state == "on"
-    assert hass.states.get(ids["pair_portraits"]).state == "on"
+    assert hass.states.get(ids["portraits_together"]).state == "3"
+    assert "pair_portraits" not in ids
     player = next(e.entity_id for e in registry.entities.values() if e.domain == "media_player")
 
     async def rotate():

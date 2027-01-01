@@ -20,7 +20,10 @@ Control your Samsung Frame TV's Art Mode directly from Home Assistant. Upload lo
 
 Put photos in `/media/frame/library` (subfolders are fine). That is all you need to do.
 
-- Portraits are shown in pairs, landscapes singly, each in a mount drawn around the whole photo.
+- Three portraits share the screen with one even border. Only their sides are trimmed, and the trim moves to keep faces in.
+- Photos whose people are too spread out, or that are in a folder called `whole`, are never trimmed and are shown in pairs.
+- Landscapes are shown singly and whole.
+- Faces are found on your own system. No photos are sent anywhere.
 - JPEG, PNG, WebP and iPhone HEIC photos are supported and turned the right way up. Originals are only read.
 - Every photo is shown before any repeats. Deleted or replaced photos are removed from the TV.
 
@@ -28,7 +31,7 @@ Put photos in `/media/frame/library` (subfolders are fine). That is all you need
 | --- | --- |
 | Mount Colour | Eight colours, Auto, Custom, or No mount |
 | Custom Mount Colour | Your own colour, such as `#335544` |
-| Pair Portraits | Show portraits side by side |
+| Portraits Together | 1, 2 or 3 portraits on screen |
 | New Photo on Art Mode | Change the photo when Art Mode starts |
 | Slideshow Enabled / Interval | Change it every so many minutes |
 | Change Photo At | Change it at set times, such as `08:00, 18:00` |

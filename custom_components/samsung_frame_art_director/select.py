@@ -16,6 +16,7 @@ from .const import (
     CONF_MATTE_ENABLED,
     CONF_MATTE_STYLE,
     CONF_MOUNT_COLOR,
+    CONF_PORTRAITS_TOGETHER,
     CONF_SLIDESHOW_SOURCE_TYPE,
     DEFAULT_ENABLE_ART_SETTINGS,
     DEFAULT_MATTE_COLOR,
@@ -24,9 +25,11 @@ from .const import (
     MATTE_COLORS,
     MATTE_STYLE_NONE,
     MATTE_STYLES,
+    PORTRAITS_TOGETHER_OPTIONS,
     SLIDESHOW_SOURCE_FOLDER,
     SLIDESHOW_SOURCE_LIBRARY,
     SLIDESHOW_SOURCE_TAGS,
+    portraits_together,
 )
 from .framing import DEFAULT_MOUNT, MOUNT_OPTIONS
 from .runtime import SamsungFrameConfigEntry
@@ -44,6 +47,7 @@ async def async_setup_entry(
     client = entry.runtime_data.client
     entities = [
         SamsungFrameMountColorSelect(entry),
+        SamsungFramePortraitsSelect(entry),
         SamsungFrameSlideshowSourceSelect(entry),
         SamsungFrameMatteStyleSelect(entry),
         SamsungFrameMatteColorSelect(entry),
@@ -88,6 +92,37 @@ class SamsungFrameMountColorSelect(SelectEntity):
     async def async_select_option(self, option: str) -> None:
         self.hass.config_entries.async_update_entry(
             self._entry, options={**self._entry.options, CONF_MOUNT_COLOR: option}
+        )
+        self.async_write_ha_state()
+
+
+class SamsungFramePortraitsSelect(SelectEntity):
+    """Choose how many portraits share the screen."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_name = "Portraits Together"
+    _attr_icon = "mdi:view-column"
+    _attr_options = PORTRAITS_TOGETHER_OPTIONS
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        self._entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_portraits_together"
+        device_id = entry.data.get(CONF_DUID) or entry.entry_id
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, device_id)},
+            name=entry.title,
+            manufacturer="Samsung",
+            model="The Frame",
+        )
+
+    @property
+    def current_option(self) -> str | None:
+        return portraits_together(self._entry.options)
+
+    async def async_select_option(self, option: str) -> None:
+        self.hass.config_entries.async_update_entry(
+            self._entry, options={**self._entry.options, CONF_PORTRAITS_TOGETHER: option}
         )
         self.async_write_ha_state()
 

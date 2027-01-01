@@ -12,7 +12,6 @@ from .const import (
     CONF_DUID,
     CONF_ENABLE_ART_SETTINGS,
     CONF_NEW_PHOTO_ON_ART_MODE,
-    CONF_PAIR_PORTRAITS,
     CONF_SLIDESHOW_ENABLED,
     DEFAULT_ENABLE_ART_SETTINGS,
     DEFAULT_NEW_PHOTO_ON_ART_MODE,
@@ -36,7 +35,6 @@ async def async_setup_entry(
         SamsungFrameOptionSwitch(
             entry, CONF_NEW_PHOTO_ON_ART_MODE, "New Photo on Art Mode", "mdi:image-refresh", DEFAULT_NEW_PHOTO_ON_ART_MODE
         ),
-        SamsungFrameOptionSwitch(entry, CONF_PAIR_PORTRAITS, "Pair Portraits", "mdi:image-multiple", True),
         SamsungFrameFavoritesSwitch(entry),
     ]
     if entry.options.get(CONF_ENABLE_ART_SETTINGS, DEFAULT_ENABLE_ART_SETTINGS):

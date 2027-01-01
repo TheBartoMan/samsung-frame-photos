@@ -27,7 +27,7 @@
     "samsungtvws[async,encrypted]>=3.0.5",
     "pillow-heif>=0.22.0"
   ],
-  "version": "2.0.0",
+  "version": "2.1.0",
   "zeroconf": [
     "_samsungmsf._tcp.local."
   ]
