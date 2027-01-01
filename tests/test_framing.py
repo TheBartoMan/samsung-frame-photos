@@ -2,7 +2,6 @@
 
 import io
 import os
-import random
 import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -31,21 +30,21 @@ from custom_components.samsung_frame_art_director.const import (
 )
 from custom_components.samsung_frame_art_director.folder_show import FolderShow
 from custom_components.samsung_frame_art_director.framing import (
+    BORDER,
     MOUNT_AUTO,
     MOUNT_COLORS,
     MOUNT_CUSTOM,
     MOUNT_NONE,
     MOUNT_OPTIONS,
-    TRIO_BORDER,
-    TRIO_SIZE,
+    ROW_HEIGHT,
     FolderFramer,
     FrameSettings,
     FramingError,
     Photo,
     crop_to,
-    pair_by_date,
     parse_hex,
     render,
+    row_widths,
 )
 from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
 
@@ -81,7 +80,18 @@ def folder(tmp_path):
 
 
 def framer(folder):
-    return FolderFramer(str(folder), str(folder.parent / "state" / "order.json"))
+    """A framer that searches for people and finds none."""
+    return FolderFramer(
+        str(folder), str(folder.parent / "state" / "order.json"), None, lambda paths: [None] * len(paths)
+    )
+
+
+def arranged(show, settings):
+    """Plan until every photo has been searched for people."""
+    items = show.plan(settings)
+    while show.pending:
+        items = show.plan(settings)
+    return items
 
 
 def opened(data):
@@ -90,7 +100,7 @@ def opened(data):
 
 def flat(picture):
     """Average a patch of mount, ignoring its paper grain."""
-    return picture.crop((120, 1000, 180, 1060)).resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
+    return picture.crop((80, 1000, 130, 1050)).resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
 
 
 def near(actual, expected, tolerance=5):
@@ -118,8 +128,8 @@ def test_pair_sits_side_by_side_whole(tmp_path):
     photo(left, color=(220, 20, 20))
     photo(right, color=(20, 20, 220))
     picture = opened(render([left, right], FRAMED))
-    assert near(picture.getpixel((1150, 1080)), (220, 20, 20))
-    assert near(picture.getpixel((2690, 1080)), (20, 20, 220))
+    assert near(picture.getpixel((1000, 1080)), (220, 20, 20))
+    assert near(picture.getpixel((2840, 1080)), (20, 20, 220))
     assert near(picture.getpixel((1920, 1080)), parse_hex("#efece4"))
 
 
@@ -174,42 +184,32 @@ def test_unreadable_photo_is_reported(tmp_path):
 
 
 # -- pairing ---------------------------------------------------------------
-def test_pairing_matches_the_slow_exact_answer():
-    rng = random.Random(4)
-    for count in range(1, 12):
-        for _ in range(60):
-            photos = [Photo(str(i), "", 0, 0, 0, True, rng.randrange(500)) for i in range(count)]
-            pairs, spare = pair_by_date(photos)
-            assert sorted([p.rel for pair in pairs for p in pair] + [p.rel for p in spare]) == sorted(p.rel for p in photos)
-            cost = sum(b.taken - a.taken for a, b in pairs)
-            times = sorted(p.taken for p in photos)
-            options = [times] if count % 2 == 0 else [times[:i] + times[i + 1 :] for i in range(count)]
-            assert cost == min(sum(o[i + 1] - o[i] for i in range(0, len(o), 2)) for o in options)
-
-
-def test_pairs_stay_together_as_photos_come_and_go(folder, settled):
+def test_groups_stay_together_as_photos_come_and_go(folder, settled):
     for index, day in enumerate((1, 2, 20, 21)):
         photo(str(folder / f"p{index}.jpg"), taken=f"2026:05:{day:02} 10:00:00")
-    photo(str(folder / "wide.jpg"), (400, 300))
     keys = {item.key for item in framer(folder).plan(FRAMED)}
-    assert keys == {"p0.jpg|p1.jpg", "p2.jpg|p3.jpg", "wide.jpg"}
-    # A better match for p1 arrives: nothing is reshuffled, even after a restart.
+    assert keys == {"p0.jpg|p1.jpg", "p2.jpg|p3.jpg"}
+    # A better match for p1 arrives: nothing is reshuffled, even after a
+    # restart, and the new photo borrows a neighbour instead of sitting alone.
     photo(str(folder / "sub" / "new.jpg"), taken="2026:05:02 10:01:00")
     keys = {item.key for item in framer(folder).plan(FRAMED)}
-    assert keys == {"p0.jpg|p1.jpg", "p2.jpg|p3.jpg", "sub/new.jpg", "wide.jpg"}
+    assert keys == {"p0.jpg|p1.jpg", "p2.jpg|p3.jpg", "sub/new.jpg|p1.jpg"}
     # Removing one of a pair frees the other, which joins the spare one.
     (folder / "p3.jpg").unlink()
     keys = {item.key for item in framer(folder).plan(FRAMED)}
-    assert keys == {"p0.jpg|p1.jpg", "sub/new.jpg|p2.jpg", "wide.jpg"}
+    assert keys == {"p0.jpg|p1.jpg", "sub/new.jpg|p2.jpg"}
 
 
-def test_pairing_waits_for_a_copy_to_finish_and_can_be_off(folder):
+def test_lasting_groups_wait_for_a_copy_to_finish_and_can_be_off(folder):
     photo(str(folder / "a.jpg"))
     photo(str(folder / "b.jpg"))
-    assert {item.key for item in framer(folder).plan(FRAMED)} == {"a.jpg", "b.jpg"}
+    show = framer(folder)
+    show.plan(FRAMED)
+    assert show._state["groups"]["2"] == []
     with patch("custom_components.samsung_frame_art_director.framing.SETTLE_SECONDS", -1):
         assert {item.key for item in framer(folder).plan(FrameSettings(together=1))} == {"a.jpg", "b.jpg"}
-        assert {item.key for item in framer(folder).plan(FRAMED)} == {"a.jpg|b.jpg"}
+        show.plan(FRAMED)
+        assert show._state["groups"]["2"] == [["a.jpg", "b.jpg"]]
 
 
 def test_folder_ignores_what_is_not_a_photo(folder):
@@ -222,24 +222,49 @@ def test_folder_ignores_what_is_not_a_photo(folder):
     assert [found.rel for found in framer(folder).scan()] == ["ok.jpg"]
 
 
-# -- three together -----------------------------------------------------------
-def test_three_have_one_even_border(tmp_path):
+# -- sharing the screen ------------------------------------------------------
+def spaces(paths, people=None):
+    """Measure every border in a drawn picture of strongly coloured photos."""
+    picture = opened(render(paths, FrameSettings("White"), people))
+    vivid = [max(p) - min(p) > 90 for p in (picture.getpixel((x, 1080)) for x in range(3840))]
+    edges = [x for x in range(1, 3840) if vivid[x] != vivid[x - 1]]
+    middle = (edges[0] + edges[1]) // 2
+    column = [max(p) - min(p) > 90 for p in (picture.getpixel((middle, y)) for y in range(2160))]
+    between = [edges[i + 1] - edges[i] for i in range(1, len(edges) - 1, 2)]
+    return [edges[0], *between, 3840 - edges[-1], column.index(True), column[::-1].index(True)]
+
+
+@pytest.mark.parametrize(
+    "sizes",
+    [
+        [(600, 800)] * 3,
+        [(600, 800)] * 2,
+        [(800, 600), (600, 800)],
+        [(640, 800), (600, 800), (450, 800)],
+        [(700, 700), (600, 800)],
+    ],
+)
+def test_every_shared_layout_has_one_even_border(tmp_path, sizes):
     paths = []
-    for index, color in enumerate(((220, 20, 20), (20, 180, 20), (20, 20, 220))):
+    for index, size in enumerate(sizes):
         paths.append(str(tmp_path / f"{index}.jpg"))
-        photo(paths[-1], (600, 800), color)
-    picture = opened(render(paths, FrameSettings("White")))
-    row = [max(picture.getpixel((x, 1080))) - min(picture.getpixel((x, 1080))) > 90 for x in range(3840)]
-    edges = [x for x in range(1, 3840) if row[x] != row[x - 1]]
-    column = [max(picture.getpixel((1920, y))) - min(picture.getpixel((1920, y))) > 90 for y in range(2160)]
-    top, bottom = column.index(True), 2160 - column[::-1].index(True)
-    spaces = [edges[0], edges[2] - edges[1], edges[4] - edges[3], 3840 - edges[5], top, 2160 - bottom]
-    assert all(abs(space - TRIO_BORDER) <= 3 for space in spaces), spaces
-    assert TRIO_SIZE[0] * 3 + TRIO_BORDER * 4 == 3840
+        photo(paths[-1], size, ((220, 20, 20), (20, 180, 20), (20, 20, 220))[index])
+    found = spaces(paths)
+    assert len(found) == len(sizes) + 3 and all(abs(space - BORDER) <= 3 for space in found), found
+
+
+def test_a_group_that_needs_width_gets_it(tmp_path):
+    wide = (0.02, 0.2, 0.98, 0.5)
+    widths = row_widths([0.75] * 3, [None, wide, None])
+    assert sum(widths) == 3840 - 4 * BORDER
+    assert widths[1] >= 0.96 * 0.75 * ROW_HEIGHT - 1 and widths[0] == pytest.approx(widths[2], abs=1)
+    assert row_widths([0.75] * 3, [wide, wide, None]) is None
+    assert row_widths([0.75] * 2, [(0.1, 0.0, 0.9, 1.0), None]) is None  # head to toe: no height to lose
+    assert row_widths([0.75] * 3, [None] * 3) == [1080] * 3
 
 
 def test_crop_never_zooms_and_moves_only_as_far_as_needed():
-    shape = TRIO_SIZE[0] / TRIO_SIZE[1]
+    shape = 1080 / ROW_HEIGHT
     width = 800 * shape
     middle = crop_to(600, 800, shape, None)
     assert middle == pytest.approx(((600 - width) / 2, 0, (600 + width) / 2, 800))
@@ -249,50 +274,80 @@ def test_crop_never_zooms_and_moves_only_as_far_as_needed():
         assert (top, bottom) == (0, 800) and right - left == pytest.approx(width)
         assert left <= people[0] * 600 + 1e-6 and right >= people[2] * 600 - 1e-6
     assert crop_to(600, 800, shape, (0.02, 0.2, 0.98, 0.4)) is None
-    tall = crop_to(450, 1000, shape, (0.3, 0.0, 0.6, 0.1))
-    assert tall[1] == 0 and tall[2] - tall[0] == 450
 
 
 def people_from(answers):
     return lambda paths: [answers.get(os.path.basename(path)) for path in paths]
 
 
+def finder(folder, find, name="s.json"):
+    return FolderFramer(str(folder), str(folder.parent / name), None, find)
+
+
 def test_people_at_the_edge_stay_in_the_picture(folder, settled):
     for index in range(3):
-        path = folder / f"{index}.jpg"
         image = Image.new("RGB", (600, 800), (90, 90, 90))
         image.paste((250, 0, 0), (0, 300, 60, 400))  # someone at the far left
-        image.save(path, quality=95, subsampling=0)
-    show = FolderFramer(str(folder), str(folder / ".s"), None, people_from({"1.jpg": [0.0, 0.3, 0.2, 0.6]}))
-    (item,) = show.plan(THREES)
+        image.save(folder / f"{index}.jpg", quality=95, subsampling=0)
+    (item,) = finder(folder, people_from({"1.jpg": [0.0, 0.3, 0.2, 0.6]})).plan(THREES)
     picture = opened(render([p.path for p in item.photos], THREES, [p.people for p in item.photos]))
 
     def red_columns(slot):
-        left = TRIO_BORDER + slot * (TRIO_SIZE[0] + TRIO_BORDER)
-        pixels = (picture.getpixel((left + x, TRIO_BORDER + 810)) for x in range(TRIO_SIZE[0]))
+        left = BORDER + slot * (1080 + BORDER)
+        pixels = (picture.getpixel((left + x, BORDER + 810)) for x in range(1080))
         return sum(red > 150 and green < 80 for red, green, _ in pixels)
 
-    assert red_columns(1) > 90  # all of them, minus the shadow at the edge
-    assert red_columns(0) == red_columns(2) == 0  # the same crop without a face
+    slots = {photo.rel: index for index, photo in enumerate(item.photos)}
+    assert red_columns(slots["1.jpg"]) > 90  # all of them, minus the shadow at the edge
+    assert red_columns(slots["0.jpg"]) == red_columns(slots["2.jpg"]) == 0
 
 
-def test_threes_spread_people_and_whole_folder(folder, settled):
-    for index in range(5):
-        photo(str(folder / f"{index}.jpg"), taken=f"2026:05:0{index + 1} 10:00:00")
+def test_a_mixed_folder_leaves_nothing_alone(folder, settled):
+    """Eleven portraits and two landscapes: threes, and a portrait for each landscape."""
+    for index in range(11):
+        photo(str(folder / f"p{index:02}.jpg"), taken=f"2026:05:{index + 1:02} 10:00:00")
+    for name in "ab":
+        photo(str(folder / f"wide_{name}.jpg"), (400, 300), taken="2026:05:30 10:00:00")
+    items = arranged(finder(folder, people_from({})), THREES)
+    assert sorted(len(item.photos) for item in items) == [2, 2, 3, 3, 3]
+    shown = [photo.rel for item in items for photo in item.photos]
+    assert len(shown) == len(set(shown)) == 13  # nobody repeated, nobody missing
+
+
+@pytest.mark.parametrize("portraits", range(1, 12))
+@pytest.mark.parametrize("landscapes", [0, 1, 3])
+@pytest.mark.parametrize("together", [2, 3])
+def test_no_portrait_is_ever_alone_if_it_could_share(folder, settled, portraits, landscapes, together):
+    for index in range(portraits):
+        photo(str(folder / f"p{index:02}.jpg"), taken=f"2026:05:{index + 1:02} 10:00:00")
+    for index in range(landscapes):
+        photo(str(folder / f"w{index}.jpg"), (400, 300))
+    show = finder(folder, people_from({}))
+    items = arranged(show, FrameSettings(together=together))
+    assert {photo.rel for item in items for photo in item.photos} == {p.rel for p in show.scan()}
+    if portraits + landscapes > 1:
+        assert all(len(item.photos) > 1 for item in items)
+    if portraits >= 3 and together == 3:
+        assert all(len(item.photos) == 3 for item in items if item.photos[0].portrait)
+    assert all(len({photo.rel for photo in item.photos}) == len(item.photos) for item in items)
+    assert items == show.plan(FrameSettings(together=together))  # the same each time
+
+
+def test_panorama_fills_the_screen_alone(folder, settled):
+    photo(str(folder / "pano.jpg"), (1600, 500))
+    for index in range(3):
+        photo(str(folder / f"{index}.jpg"))
+    assert "pano.jpg" in {item.key for item in finder(folder, people_from({})).plan(THREES)}
+
+
+def test_whole_folder_is_never_trimmed(folder, settled):
     photo(str(folder / "Whole" / "w.jpg"))
-    photo(str(folder / "wide.jpg"), (400, 300))
-    find = people_from({"1.jpg": [0.01, 0.2, 0.99, 0.5]})
-    show = FolderFramer(str(folder), str(folder.parent / "s.json"), None, find)
-    assert {item.key for item in show.plan(THREES)} == {"0.jpg|2.jpg|3.jpg", "1.jpg|Whole/w.jpg", "4.jpg", "wide.jpg"}
-    # A sixth and seventh: the spare becomes a pair, then a three.
-    photo(str(folder / "5.jpg"), taken="2026:05:06 10:00:00")
-    assert "4.jpg|5.jpg" in {item.key for item in show.plan(THREES)}
-    photo(str(folder / "6.jpg"), taken="2026:05:07 10:00:00")
-    again = FolderFramer(str(folder), str(folder.parent / "s.json"), None, find)
-    assert {"0.jpg|2.jpg|3.jpg", "4.jpg|5.jpg|6.jpg"} <= {item.key for item in again.plan(THREES)}
-    # Trying two together and going back changes nothing.
-    again.plan(FRAMED)
-    assert "0.jpg|2.jpg|3.jpg" in {item.key for item in again.plan(THREES)}
+    for index in range(2):
+        photo(str(folder / f"{index}.jpg"))
+    (item,) = finder(folder, people_from({})).plan(THREES)
+    widths = row_widths([p.shape for p in item.photos], [p.people for p in item.photos])
+    kept = {p.rel: width / (p.shape * ROW_HEIGHT) for p, width in zip(item.photos, widths, strict=True)}
+    assert kept["Whole/w.jpg"] == pytest.approx(1, abs=0.001) and kept["0.jpg"] < 0.7
 
 
 def test_people_are_looked_for_once_and_in_small_batches(folder, settled):
@@ -304,15 +359,25 @@ def test_people_are_looked_for_once_and_in_small_batches(folder, settled):
 
     for index in range(20):
         photo(str(folder / f"{index:02}.jpg"))
-    show = FolderFramer(str(folder), str(folder.parent / "s.json"), None, find)
-    items = show.plan(THREES)
-    assert show.pending == 12 and all(len(item.photos) == 1 for item in items)
+    show = finder(folder, find)
+    show.plan(THREES)
+    assert show.pending == 12 and show._state["groups"]["3"] == []
     while show.pending:
         items = show.plan(THREES)
-    assert sorted(len(item.photos) for item in items) == [2] + [3] * 6
+    assert [len(item.photos) for item in items] == [3] * 7  # the last borrows one
     assert sum(calls) == 20
-    FolderFramer(str(folder), str(folder.parent / "s.json"), None, find).plan(THREES)
+    finder(folder, find).plan(THREES)
     assert sum(calls) == 20
+
+
+def test_new_photos_wait_out_of_sight_until_ready(folder):
+    with patch("custom_components.samsung_frame_art_director.framing.SETTLE_SECONDS", -1):
+        for index in range(3):
+            photo(str(folder / f"{index}.jpg"))
+        show = finder(folder, people_from({}))
+        show.plan(THREES)
+    photo(str(folder / "new.jpg"))
+    assert [item.key for item in show.plan(THREES)] == ["0.jpg|1.jpg|2.jpg"]
 
 
 def test_without_a_working_detector_nothing_is_cropped(folder, settled):
@@ -321,8 +386,23 @@ def test_without_a_working_detector_nothing_is_cropped(folder, settled):
 
     for index in range(4):
         photo(str(folder / f"{index}.jpg"))
-    show = FolderFramer(str(folder), str(folder.parent / "s.json"), None, broken)
-    assert [len(item.photos) for item in show.plan(THREES)] == [2, 2]
+    items = finder(folder, broken).plan(THREES)
+    assert [len(item.photos) for item in items] == [2, 2]
+    for item in items:
+        assert row_widths([p.shape for p in item.photos], [p.people for p in item.photos]) is None
+
+
+def test_large_folders_stay_quick(folder, settled):
+    photos = [
+        Photo(f"{i}", "", 1, 1, 0, i % 4 > 0, i * 50.0, 0.75 if i % 4 else 1.333, None) for i in range(4000)
+    ]
+    show = finder(folder, people_from({}))
+    started = time.perf_counter()
+    show._arrange(photos, 3, True)
+    assert time.perf_counter() - started < 20
+    started = time.perf_counter()
+    show._arrange(photos, 3, True)
+    assert time.perf_counter() - started < 10
 
 
 def test_detector_process(tmp_path):
@@ -351,7 +431,7 @@ def test_pairs_saved_by_the_first_version_are_kept(folder, settled):
         photo(str(folder / f"{name}.jpg"))
     saved = folder.parent / "s.json"
     saved.write_text('{"pairs": [["a.jpg", "d.jpg"]], "shown": ["a.jpg|d.jpg"], "last": "a.jpg|d.jpg"}')
-    show = FolderFramer(str(folder), str(saved))
+    show = finder(folder, people_from({}))
     assert {item.key for item in show.plan(FRAMED)} == {"a.jpg|d.jpg", "b.jpg|c.jpg"}
 
 

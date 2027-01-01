@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import colorsys
 import hashlib
+import heapq
 import io
+import itertools
 import json
 import logging
 import os
@@ -26,7 +28,7 @@ _LOGGER = logging.getLogger(__name__)
 
 SCREEN = (3840, 2160)
 # Bump when the drawing changes, so pictures already on the TV are replaced.
-RENDER_VERSION = 1
+RENDER_VERSION = 2
 
 MOUNT_NONE = "No mount"
 MOUNT_AUTO = "Auto (match photo)"
@@ -50,12 +52,16 @@ PORTRAIT_RATIO = 0.95
 # Wait for a copy to finish before choosing lasting portrait partners.
 SETTLE_SECONDS = 60
 
-MARGIN_X = 300
-MARGIN_Y = 230
-PAIR_GAP = 260
-# Three together: one even border all round and between the photos.
-TRIO_BORDER = 150
-TRIO_SIZE = ((SCREEN[0] - 4 * TRIO_BORDER) // 3, SCREEN[1] - 2 * TRIO_BORDER)
+# One even border, all round and between photos.
+BORDER = 150
+ROW_HEIGHT = SCREEN[1] - 2 * BORDER
+# Never keep less than this much of a photo's width or height.
+MIN_KEEP = 0.6
+# Photos at least this wide fill the screen well enough alone.
+WIDE_RATIO = 1.6
+# How many photos to consider, nearest in date first, when choosing company.
+NEAREST = 12
+EVERYTHING = (0.0, 0.0, 1.0, 1.0)
 # Photos in a folder with this name are never cropped.
 WHOLE_FOLDER = "whole"
 # Photos searched for people in one go, so a showing never waits long.
@@ -241,13 +247,44 @@ def crop_to(
     return left, top, left + crop_width, top + crop_height
 
 
-def _crop_trio(image, people):
-    shape = TRIO_SIZE[0] / TRIO_SIZE[1]
-    box = crop_to(image.width, image.height, shape, people) or crop_to(image.width, image.height, shape, None)
-    return image.crop(tuple(round(edge) for edge in box))
+def row_widths(shapes: list[float], people: list[tuple[float, float, float, float] | None]) -> list[int] | None:
+    """Share out the screen so photos side by side leave one even border.
+
+    Photos too wide for the space lose some width; if they are too narrow,
+    they lose some height instead. None means somebody would be cut out.
+    """
+    space = SCREEN[0] - (len(shapes) + 1) * BORDER
+    full = [ROW_HEIGHT * shape for shape in shapes]
+    boxes = [box or (0.5, 0.5, 0.5, 0.5) for box in people]
+    if sum(full) < space:
+        kept = sum(full) / space
+        if kept < max(MIN_KEEP, *(box[3] - box[1] for box in boxes)) - 1e-6:
+            return None
+        widths = [width / kept for width in full]
+    else:
+        needs = [width * max(MIN_KEEP, box[2] - box[0]) for width, box in zip(full, boxes, strict=True)]
+        even = space / len(shapes)
+        if all(need <= even <= width for need, width in zip(needs, full, strict=True)):
+            widths = [even] * len(shapes)
+        elif sum(needs) > space:
+            return None
+        else:
+            # Trim all alike, except those that must keep more for the people.
+            fixed: set[int] = set()
+            while True:
+                rest = [index for index in range(len(full)) if index not in fixed]
+                left = space - sum(needs[index] for index in fixed)
+                share = left / sum(full[index] for index in rest) if rest else 0
+                short = {index for index in rest if needs[index] > full[index] * share + 1e-6}
+                if not short:
+                    break
+                fixed |= short
+            widths = [needs[index] if index in fixed else full[index] * share for index in range(len(full))]
+    edges = [round(sum(widths[:index])) for index in range(len(widths))] + [space]
+    return [edges[index + 1] - edges[index] for index in range(len(widths))]
 
 
-def _draw_mount(images: list[Any], settings: FrameSettings):
+def _draw_mount(images: list[Any], settings: FrameSettings, people: list[Any]):
     from PIL import Image, ImageChops, ImageDraw
 
     width, height = SCREEN
@@ -265,15 +302,19 @@ def _draw_mount(images: list[Any], settings: FrameSettings):
     _shade(canvas, (0, 0, width, 90), 0.22, down=True)
     _shade(canvas, (0, 0, 70, height), 0.14, down=False)
 
-    trio = len(images) == 3
-    gap = TRIO_BORDER if trio else PAIR_GAP
-    ratios = [image.width / image.height for image in images]
-    gaps = gap * (len(images) - 1)
-    photo_height = min(height - 2 * MARGIN_Y, (width - 2 * MARGIN_X - gaps) / sum(ratios))
-    photo_height = max(1, round(photo_height))
-    widths = [max(1, round(photo_height * ratio)) for ratio in ratios]
-    if trio:
-        widths, photo_height = [TRIO_SIZE[0]] * 3, TRIO_SIZE[1]
+    shapes = [image.width / image.height for image in images]
+    gaps = BORDER * (len(images) - 1)
+    widths = row_widths(shapes, people) if len(images) > 1 else None
+    photo_height = ROW_HEIGHT
+    if widths:
+        images = [
+            image.crop(tuple(round(e) for e in crop_to(image.width, image.height, photo_width / ROW_HEIGHT, box)))
+            for image, photo_width, box in zip(images, widths, people, strict=True)
+        ]
+    else:
+        # Nothing may be trimmed: show everything whole, as large as it will go.
+        photo_height = round(min(ROW_HEIGHT, (width - 2 * BORDER - gaps) / sum(shapes)))
+        widths = [max(1, round(photo_height * shape)) for shape in shapes]
     left = (width - sum(widths) - gaps) // 2
     top = (height - photo_height) // 2
     draw = ImageDraw.Draw(canvas)
@@ -293,23 +334,21 @@ def _draw_mount(images: list[Any], settings: FrameSettings):
         canvas.paste(image.resize((photo_width, photo_height), Image.Resampling.LANCZOS), (left, top))
         _shade(canvas, (left, top, right, min(bottom, top + 44)), 0.38, down=True)
         _shade(canvas, (left, top, min(right, left + 34), bottom), 0.26, down=False)
-        left = right + gap
+        left = right + BORDER
     return canvas
 
 
 def render(paths: list[str], settings: FrameSettings, people: list[Any] | None = None) -> bytes:
     """Draw one picture, ready for the TV, as JPEG bytes.
 
-    ``people`` gives the area to keep in each of three photos shown together.
+    ``people`` gives the area that must be kept in each photo.
     """
     from PIL import Image, ImageOps
 
     try:
         images = [load_photo(path) for path in paths]
-        if len(images) == 3:
-            images = [_crop_trio(image, keep) for image, keep in zip(images, people or [None] * 3, strict=True)]
         if settings.framed:
-            result = _draw_mount(images, settings)
+            result = _draw_mount(images, settings, people or [None] * len(images))
         elif settings.resize == "fit":
             result = ImageOps.pad(images[0], SCREEN, Image.Resampling.LANCZOS, color=(0, 0, 0))
         else:
@@ -334,31 +373,22 @@ def _taken(image, fallback: float) -> float:
         return fallback
 
 
-def pair_by_date(photos: list[Photo]) -> tuple[list[tuple[Photo, Photo]], list[Photo]]:
-    """Pair neighbours in date order, leaving out the one that fits worst."""
-    ordered = sorted(photos, key=lambda photo: (photo.taken, photo.rel))
-    spare: list[Photo] = []
-    if len(ordered) % 2:
-        # Leaving out an even position changes which neighbours pair up. The
-        # running totals keep this fast for folders with thousands of photos.
-        before = 0.0
-        after = sum(ordered[i + 1].taken - ordered[i].taken for i in range(1, len(ordered) - 1, 2))
-        best, best_cost = 0, after
-        for skip in range(2, len(ordered), 2):
-            before += ordered[skip - 1].taken - ordered[skip - 2].taken
-            after -= ordered[skip].taken - ordered[skip - 1].taken
-            if before + after < best_cost - 1e-6:
-                best, best_cost = skip, before + after
-        spare = [ordered.pop(best)]
-    pairs = [(ordered[i], ordered[i + 1]) for i in range(0, len(ordered), 2)]
-    return pairs, spare
+def _fits(photos: Iterable[Photo]) -> bool:
+    """Say whether photos can share the screen without cutting anyone out."""
+    photos = list(photos)
+    return row_widths([photo.shape for photo in photos], [photo.people for photo in photos]) is not None
 
 
-def group_by_date(photos: list[Photo]) -> tuple[list[tuple[Photo, ...]], list[Photo]]:
-    """Put photos in threes in date order; the newest one or two wait."""
-    ordered = sorted(photos, key=lambda photo: (photo.taken, photo.rel))
-    whole = len(ordered) // 3 * 3
-    return [tuple(ordered[i : i + 3]) for i in range(0, whole, 3)], ordered[whole:]
+def _company(
+    photo: Photo, others: list[Photo], count: int, *, by_date: bool = True
+) -> tuple[Photo, ...] | None:
+    """Find ``count`` photos to share the screen, the nearest in date first."""
+    if by_date:
+        others = heapq.nsmallest(NEAREST, others, key=lambda other: (abs(other.taken - photo.taken), other.rel))
+    for chosen in itertools.combinations(others[:NEAREST], count):
+        if _fits((photo, *chosen)):
+            return (photo, *chosen)
+    return None
 
 
 class FolderFramer:
@@ -465,16 +495,14 @@ class FolderFramer:
             if not settings.framed or settings.together < 2:
                 return [Item((photo,)) for photo in photos]
             before = json.dumps(self._state, sort_keys=True)
-            portraits = [photo for photo in photos if photo.portrait]
-            settled = time.time() - max((photo.changed for photo in portraits), default=0) >= SETTLE_SECONDS
-            if settings.together == 2:
-                items = self._pairs("2", portraits, settled)
-            else:
-                items = self._threes(portraits, settled)
+            photos = self._with_people(photos)
+            ready = [photo for photo in photos if photo.rel in self._state["people"] or not self._find_people]
+            settled = time.time() - max(photo.changed for photo in photos) >= SETTLE_SECONDS
+            items = self._arrange(ready, settings.together, settled and not self.pending)
             if json.dumps(self._state, sort_keys=True) != before:
                 self._write_state()
-            used = {photo.rel for item in items for photo in item.photos}
-            return items + [Item((photo,)) for photo in photos if photo.rel not in used]
+            # New photos wait while they are prepared, unless there is nothing else.
+            return items or [Item((photo,)) for photo in photos]
 
     def _kept(self, kind: str, size: int, photos: list[Photo]) -> tuple[list[tuple[Photo, ...]], list[Photo]]:
         """Return saved groups that are still complete, and the other photos."""
@@ -485,42 +513,63 @@ class FolderFramer:
                 groups.append(tuple(by_rel.pop(rel) for rel in saved))
         return groups, list(by_rel.values())
 
-    def _save_groups(self, kind: str, groups: list[tuple[Photo, ...]]) -> None:
-        self._state["groups"][kind] = [[photo.rel for photo in group] for group in groups]
-
-    def _pairs(self, kind: str, photos: list[Photo], settled: bool) -> list[Item]:
-        groups, loose = self._kept(kind, 2, photos)
-        if settled and len(loose) > 1:
-            groups += pair_by_date(loose)[0]
-        self._save_groups(kind, groups)
-        return [Item(group) for group in groups]
-
-    def _threes(self, photos: list[Photo], settled: bool) -> list[Item]:
-        """Group photos that can be trimmed in threes, and pair the others."""
-        photos = self._with_people(photos)
-        shape = TRIO_SIZE[0] / TRIO_SIZE[1]
-        searched = self._state["people"]
-        trim: list[Photo] = []
-        whole: list[Photo] = []
-        for photo in photos:
-            if WHOLE_FOLDER in photo.rel.lower().split("/")[:-1]:
-                whole.append(photo)
-            elif photo.rel in searched:
-                fits = crop_to(photo.shape, 1, shape, photo.people) is not None
-                (trim if fits else whole).append(photo)
-            elif not self.pending:
-                whole.append(photo)  # nothing can look for people here
-        groups, loose = self._kept("3", 3, trim)
-        spare: list[Photo] = loose
-        if settled and not self.pending:
-            new, spare = group_by_date(loose)
-            groups += new
-        self._save_groups("3", groups)
+    def _arrange(self, photos: list[Photo], size: int, final: bool) -> list[Item]:
+        """Group photos so that nothing sits alone if it can share."""
+        portraits = [photo for photo in photos if photo.portrait]
+        others = [photo for photo in photos if not photo.portrait]
+        groups, loose = self._kept(str(size), size, portraits)
+        groups = [group for group in groups if _fits(group)]
+        used = {photo.rel for group in groups for photo in group}
+        loose = sorted((p for p in portraits if p.rel not in used), key=lambda photo: (photo.taken, photo.rel))
+        if final:
+            waiting, loose = loose, []
+            while waiting:
+                first = waiting.pop(0)
+                if group := _company(first, waiting, size - 1):
+                    groups.append(group)
+                    waiting = [photo for photo in waiting if photo not in group]
+                else:
+                    loose.append(first)
+        self._state["groups"][str(size)] = [[photo.rel for photo in group] for group in groups]
         items = [Item(group) for group in groups]
-        # Two left over share a screen until a third arrives.
-        if settled and not self.pending and len(spare) == 2:
-            items.append(Item(tuple(spare)))
-        return items + self._pairs("whole", whole, settled and not self.pending)
+        if not final and groups:
+            return items + [Item((photo,)) for photo in others if photo.shape >= WIDE_RATIO]
+
+        # A landscape shares with a spare portrait, or else borrows one.
+        turns = dict.fromkeys((photo.rel for photo in portraits), 0)
+
+        def borrow(photo: Photo, count: int) -> tuple[Photo, ...] | None:
+            pool = [other for other in portraits if other.rel != photo.rel]
+            fewest = heapq.nsmallest(
+                NEAREST, pool, key=lambda other: (turns[other.rel], abs(other.taken - photo.taken), other.rel)
+            )
+            return _company(photo, fewest, count, by_date=False)
+
+        for photo in others:
+            group = None
+            if photo.shape < WIDE_RATIO:
+                group = _company(photo, loose, 1) or borrow(photo, 1)
+            if group:
+                loose = [other for other in loose if other not in group]
+                for other in group[1:]:
+                    turns[other.rel] += 1
+            items.append(Item(group or (photo,)))
+        while loose:
+            first = loose.pop(0)
+            group = None
+            for count in range(size - 1, 0, -1):
+                spare = _company(first, loose, count)
+                group = spare or borrow(first, count)
+                if group:
+                    break
+            if group is None and loose:
+                group = (first, loose[0])  # shown whole, side by side
+            group = group or (first,)
+            loose = [other for other in loose if other not in group]
+            for other in group[1:]:
+                turns[other.rel] += 1
+            items.append(Item(group))
+        return items
 
     def _with_people(self, photos: list[Photo]) -> list[Photo]:
         """Add where the people are, searching a few new photos each time."""
@@ -536,16 +585,20 @@ class FolderFramer:
             try:
                 found = self._find_people([photo.path for photo in batch])
             except Exception as err:  # noqa: BLE001 - never risk cutting people out
-                _LOGGER.warning("Showing portraits in pairs, as people cannot be found in photos here: %s", err)
+                _LOGGER.warning("Photos will not be trimmed, as people cannot be found in them here: %s", err)
                 self._find_people = None
             else:
                 for photo, people in zip(batch, found, strict=True):
                     known[photo.rel] = [photo.size, photo.mtime_ns, list(people) if people else None]
         self.pending = len(missing) if self._find_people else 0
-        return [
-            replace(photo, people=tuple(known[photo.rel][2]) if known.get(photo.rel, [0, 0, None])[2] else None)
-            for photo in photos
-        ]
+
+        def keep(photo: Photo):
+            if WHOLE_FOLDER in photo.rel.lower().split("/")[:-1] or photo.rel not in known:
+                return EVERYTHING
+            people = known[photo.rel][2]
+            return tuple(people) if people else None
+
+        return [replace(photo, people=keep(photo)) for photo in photos]
 
     def next_item(self, settings: FrameSettings) -> Item | None:
         """Pick at random from the pictures not yet shown this time round."""
@@ -592,7 +645,7 @@ class FolderFramer:
     def identity(self, item: Item, settings: FrameSettings) -> str:
         """Name this exact picture, so a changed photo or colour is a new one."""
         facts = [RENDER_VERSION, settings.key, [[p.rel, p.size, p.mtime_ns] for p in item.photos]]
-        if len(item.photos) == 3:
+        if len(item.photos) > 1:
             facts.append([p.people for p in item.photos])
         digest = hashlib.sha256(json.dumps(facts).encode()).hexdigest()[:32]
         return f"{self.identity_root}{digest}.jpg"
