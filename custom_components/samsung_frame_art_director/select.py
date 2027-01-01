@@ -15,6 +15,7 @@ from .const import (
     CONF_MATTE_COLOR,
     CONF_MATTE_ENABLED,
     CONF_MATTE_STYLE,
+    CONF_MOUNT_COLOR,
     CONF_SLIDESHOW_SOURCE_TYPE,
     DEFAULT_ENABLE_ART_SETTINGS,
     DEFAULT_MATTE_COLOR,
@@ -27,6 +28,7 @@ from .const import (
     SLIDESHOW_SOURCE_LIBRARY,
     SLIDESHOW_SOURCE_TAGS,
 )
+from .framing import DEFAULT_MOUNT, MOUNT_OPTIONS
 from .runtime import SamsungFrameConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,6 +43,7 @@ async def async_setup_entry(
     _LOGGER.debug("Setting up select platform for entry: %s", entry.entry_id)
     client = entry.runtime_data.client
     entities = [
+        SamsungFrameMountColorSelect(entry),
         SamsungFrameSlideshowSourceSelect(entry),
         SamsungFrameMatteStyleSelect(entry),
         SamsungFrameMatteColorSelect(entry),
@@ -48,6 +51,45 @@ async def async_setup_entry(
     if entry.options.get(CONF_ENABLE_ART_SETTINGS, DEFAULT_ENABLE_ART_SETTINGS):
         entities.append(SamsungFrameMotionTimerSelect(entry, client))
     async_add_entities(entities, True)
+
+
+class SamsungFrameMountColorSelect(SelectEntity):
+    """Choose the colour of the mount drawn around each photo."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_name = "Mount Colour"
+    _attr_icon = "mdi:palette-swatch"
+    _attr_options = MOUNT_OPTIONS
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        self._entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_mount_color"
+        device_id = entry.data.get(CONF_DUID) or entry.entry_id
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, device_id)},
+            name=entry.title,
+            manufacturer="Samsung",
+            model="The Frame",
+        )
+
+    async def async_added_to_hass(self) -> None:
+        # Entering a custom colour also changes this choice.
+        async def _updated(_hass, _entry) -> None:
+            self.async_write_ha_state()
+
+        self.async_on_remove(self._entry.add_update_listener(_updated))
+
+    @property
+    def current_option(self) -> str | None:
+        option = self._entry.options.get(CONF_MOUNT_COLOR, DEFAULT_MOUNT)
+        return option if option in MOUNT_OPTIONS else DEFAULT_MOUNT
+
+    async def async_select_option(self, option: str) -> None:
+        self.hass.config_entries.async_update_entry(
+            self._entry, options={**self._entry.options, CONF_MOUNT_COLOR: option}
+        )
+        self.async_write_ha_state()
 
 
 class SamsungFrameSlideshowSourceSelect(SelectEntity):

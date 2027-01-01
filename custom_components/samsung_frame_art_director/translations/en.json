@@ -134,7 +134,7 @@
             "data_description": {
               "inbox_dir": "Folder scanned when you run Process Inbox; it is not monitored continuously.",
               "library_dir": "Permanent folder for processed images used by rotation and the gallery.",
-              "resize_mode": "'Crop' fills the screen and may trim edges; 'Fit' shows the whole image with black bars (better for portraits)."
+              "resize_mode": "Used only when Mount Colour is 'No mount'. 'Crop' fills the screen and may trim edges; 'Fit' shows the whole image with black bars (better for portraits)."
             }
           },
           "power": {

@@ -11,8 +11,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import (
     CONF_DUID,
     CONF_ENABLE_ART_SETTINGS,
+    CONF_NEW_PHOTO_ON_ART_MODE,
+    CONF_PAIR_PORTRAITS,
     CONF_SLIDESHOW_ENABLED,
     DEFAULT_ENABLE_ART_SETTINGS,
+    DEFAULT_NEW_PHOTO_ON_ART_MODE,
     DOMAIN,
 )
 from .runtime import SamsungFrameConfigEntry
@@ -30,11 +33,53 @@ async def async_setup_entry(
     client = entry.runtime_data.client
     entities = [
         SamsungFrameSlideshowSwitch(entry),
+        SamsungFrameOptionSwitch(
+            entry, CONF_NEW_PHOTO_ON_ART_MODE, "New Photo on Art Mode", "mdi:image-refresh", DEFAULT_NEW_PHOTO_ON_ART_MODE
+        ),
+        SamsungFrameOptionSwitch(entry, CONF_PAIR_PORTRAITS, "Pair Portraits", "mdi:image-multiple", True),
         SamsungFrameFavoritesSwitch(entry),
     ]
     if entry.options.get(CONF_ENABLE_ART_SETTINGS, DEFAULT_ENABLE_ART_SETTINGS):
         entities.append(SamsungFrameBrightnessSensorSwitch(entry, client))
     async_add_entities(entities, True)
+
+
+class SamsungFrameOptionSwitch(SwitchEntity):
+    """A simple on/off choice stored in the entry options."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, entry: ConfigEntry, option: str, name: str, icon: str, default: bool) -> None:
+        self._entry = entry
+        self._option = option
+        self._default = default
+        self._attr_name = name
+        self._attr_icon = icon
+        self._attr_unique_id = f"{entry.entry_id}_{option}"
+        device_id = entry.data.get(CONF_DUID) or entry.entry_id
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, device_id)},
+            name=entry.title,
+            manufacturer="Samsung",
+            model="The Frame",
+        )
+
+    @property
+    def is_on(self) -> bool:
+        return self._entry.options.get(self._option, self._default)
+
+    def _save(self, value: bool) -> None:
+        self.hass.config_entries.async_update_entry(
+            self._entry, options={**self._entry.options, self._option: value}
+        )
+        self.async_write_ha_state()
+
+    async def async_turn_on(self, **kwargs) -> None:
+        self._save(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        self._save(False)
 
 
 class SamsungFrameSlideshowSwitch(SwitchEntity):

@@ -582,7 +582,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
 
         schema = vol.Schema(
             {
-                "ai_tagging": section(ai_schema, {"collapsed": False}),
+                "ai_tagging": section(ai_schema, {"collapsed": True}),
                 "cleanup": section(cleanup_schema, {"collapsed": True}),
                 "folders": section(folders_schema, {"collapsed": True}),
                 "power": section(power_schema, {"collapsed": True}),

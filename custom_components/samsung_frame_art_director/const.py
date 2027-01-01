@@ -1,5 +1,7 @@
 """Constants for Samsung Frame Art Director integration."""
 
+import re
+
 DOMAIN = "samsung_frame_art_director"
 
 # Integration-specific keys
@@ -91,6 +93,18 @@ DEFAULT_LIBRARY_DIR = "/media/frame/library"
 CONF_ENABLE_ART_SETTINGS = "enable_art_mode_settings"
 DEFAULT_ENABLE_ART_SETTINGS = True
 
+# Framing of photos shown from the library folder
+CONF_MOUNT_COLOR = "mount_color"
+CONF_MOUNT_CUSTOM = "mount_custom_color"
+CONF_PAIR_PORTRAITS = "pair_portraits"
+CONF_NEW_PHOTO_ON_ART_MODE = "new_photo_on_art_mode"
+DEFAULT_NEW_PHOTO_ON_ART_MODE = True
+CONF_CHANGE_TIMES = "change_times"
+# One or more 24-hour times separated by commas, or blank for none.
+CHANGE_TIMES_PATTERN = r"^\s*((([01]?\d|2[0-3]):[0-5]\d)(\s*,\s*([01]?\d|2[0-3]):[0-5]\d)*)?\s*$"
+# Art Mode can flicker on while a TV is being switched on or off.
+ART_MODE_SETTLE_SECONDS = 10
+
 # Image preprocessing
 CONF_RESIZE_MODE = "resize_mode"
 RESIZE_MODE_CROP = "crop"   # scale-to-fill then center-crop (default; may trim edges)
@@ -139,6 +153,14 @@ DEFAULT_MATTE_COLOR = "polar"
 
 # Art-mode motion-timer options (minutes, or "off") supported by the TV API.
 ART_MOTION_TIMER_OPTIONS = ["off", "5", "15", "30", "60", "120", "240"]
+
+
+def parse_change_times(value: str | None) -> list[tuple[int, int]]:
+    """Return the sorted (hour, minute) pairs in a "08:00, 18:30" setting."""
+    if not value or not re.fullmatch(CHANGE_TIMES_PATTERN, value):
+        return []
+    found = (part.strip().split(":") for part in value.split(",") if part.strip())
+    return sorted({(int(hour), int(minute)) for hour, minute in found})
 
 
 def resolve_matte(options) -> str:
