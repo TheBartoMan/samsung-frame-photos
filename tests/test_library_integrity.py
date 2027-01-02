@@ -162,7 +162,7 @@ async def test_manual_cleanup_action_uses_complete_default_policy(hass):
         await hass.services.async_call(DOMAIN, "cleanup_storage", blocking=True)
 
     client.async_cleanup_storage.assert_awaited_once_with(
-        max_items=50,
+        max_items=150,
         max_age_days=None,
         preserve_current=True,
         only_integration_managed=True,

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from .const import DOMAIN
+from .const import ART_MODE_ON, DOMAIN
 from .database import sqlite_connection
 from .file_access import (
     UnsafeLocalPathError,
@@ -1751,8 +1751,12 @@ class SamsungFrameClient:
         matte: str = "none",
         source_file: str | None = None,
         tags: str | None = None,
+        only_over_art: bool = False,
     ) -> str | None:
         """Upload an image, select it, and return the TV content ID.
+
+        Selecting a picture turns Art Mode on. With ``only_over_art`` that never
+        happens to somebody watching TV: art is looked for again just before.
 
         A callable supplies a finished screen-sized JPEG, and runs only when the
         TV does not already hold ``source_file``.
@@ -1763,6 +1767,13 @@ class SamsungFrameClient:
                 self.hass,
                 source_file,
             )
+
+        async def _in_the_way() -> bool:
+            """Say whether the TV has left Art Mode. The caller holds the lock."""
+            if not only_over_art or await self._async_get_artmode_status_locked() in ART_MODE_ON:
+                return False
+            _LOGGER.debug("Upload: the TV has left Art Mode, so the picture is not shown")
+            return True
 
         async def _reuse_existing_upload() -> str | None:
             if not source_file or not self._db_path:
@@ -1798,6 +1809,8 @@ class SamsungFrameClient:
             if not existing_content_ids:
                 return None
 
+            if await _in_the_way():
+                return None
             selected_content_id = await self._async_select_image_id(
                 existing_content_ids,
                 matte=matte,
@@ -1892,6 +1905,8 @@ class SamsungFrameClient:
             existing_content_id = await _reuse_existing_upload()
             if existing_content_id:
                 return existing_content_id
+            if await _in_the_way():
+                return None
 
             # Retry a few times on transient art channel ConnectionFailure
             backoff_seconds = [0.75, 1.5, 2.5, 4.0]
@@ -1936,6 +1951,8 @@ class SamsungFrameClient:
                             tags=tags,
                             source_file=source_file,
                         )
+                        if await _in_the_way():
+                            return None  # it is on the TV now, ready for next time
                         try:
                             uploaded_content_id = str(res)
                             await self._async_run_blocking_contained(

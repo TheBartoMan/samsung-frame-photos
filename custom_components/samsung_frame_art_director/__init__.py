@@ -14,6 +14,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady,
 from homeassistant.helpers import entity_registry as er
 
 from .const import (
+    ART_MODE_ON,
     ART_MODE_SETTLE_SECONDS,
     CONF_CHANGE_TIMES,
     CONF_INBOX_DIR,
@@ -80,7 +81,6 @@ async def async_setup(hass: HomeAssistant, config) -> bool:
     return True
 
 
-ART_MODE_ON = ("on", "true", "1")
 PLATFORMS = ["media_player", "number", "switch", "select", "text", "image", "sensor"]
 
 _LOGGER = logging.getLogger(__name__)
@@ -563,7 +563,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             matte = resolve_matte(target.entry.options)
             try:
                 if source == "folder":
-                    success = await _async_show_from_folder(target.entry, requested_path)
+                    success = await _async_show_from_folder(target.entry, requested_path, only_over_art=False)
                     if success:
                         _LOGGER.info("rotate_art_now(folder) success on host=%s", getattr(client, "host", "?"))
                     else:
@@ -966,10 +966,12 @@ async def _async_art_on_screen(client) -> bool:
         return False
 
 
-async def _async_show_from_folder(entry: SamsungFrameConfigEntry, folder: str | None = None) -> bool:
+async def _async_show_from_folder(
+    entry: SamsungFrameConfigEntry, folder: str | None = None, only_over_art: bool = True
+) -> bool:
     """Show the next framed photo, then tidy the TV."""
     show = entry.runtime_data.show
-    success = await show.async_show_next(folder)
+    success = await show.async_show_next(folder, only_over_art)
     if success:
         runtime = entry.runtime_data
         quick = entry.options.get(CONF_SLIDESHOW_INTERVAL, DEFAULT_SLIDESHOW_INTERVAL) < 2

@@ -4,6 +4,7 @@ import io
 import itertools
 import os
 import random
+import threading
 import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -92,9 +93,18 @@ def folder(tmp_path):
     return tmp_path / "photos"
 
 
+class Prepared(FolderFramer):
+    """Search a few photos with each plan; in real use that goes on in the background."""
+
+    def plan(self, settings, new_round=False):
+        if settings.framed and settings.together > 1 and not self._preparing.locked():
+            self.prepare()
+        return super().plan(settings, new_round)
+
+
 def framer(folder):
     """A framer that searches for people and finds none."""
-    return FolderFramer(
+    return Prepared(
         str(folder), str(folder.parent / "state" / "order.json"), None, lambda paths: [None] * len(paths)
     )
 
@@ -306,7 +316,7 @@ def people_from(answers):
 
 
 def finder(folder, find, name="s.json"):
-    return FolderFramer(str(folder), str(folder.parent / name), None, find)
+    return Prepared(str(folder), str(folder.parent / name), None, find)
 
 
 def test_people_at_the_edge_stay_in_the_picture(folder, settled):
@@ -353,7 +363,7 @@ def test_no_portrait_is_ever_alone_if_it_could_share(folder, settled, portraits,
     if portraits + landscapes > 1:
         assert all(len(item.photos) > 1 for item in items)
     if portraits >= 3 and together == 3:
-        assert all(len(item.photos) == 3 for item in items if item.photos[0].portrait)
+        assert all(len(item.photos) == 3 for item in items if all(p.portrait for p in item.photos))
     assert all(len({photo.rel for photo in item.photos}) == len(item.photos) for item in items)
     assert items == show.plan(FrameSettings(together=together))  # the same each time
 
@@ -519,13 +529,13 @@ def test_new_photos_bring_better_matches_at_the_next_round_only(folder, settled)
     for _ in range(len(mixed)):
         item = show.next_item(THREES)
         seen += [p.rel for p in item.photos]
-        show.mark_shown(item, THREES)
+        show.mark_shown(item)
     assert len(seen) == len(set(seen)) == 9  # the round is finished with the groups it began with
     first = show.next_item(THREES)
     after = {item.key for item in show.plan(THREES)}
     assert after == {"a.jpg|a1.jpg|a2.jpg", "b.jpg|b1.jpg|b2.jpg", "c.jpg|c1.jpg|c2.jpg"}
     assert first.key in after
-    show.mark_shown(first, THREES)
+    show.mark_shown(first)
     assert {item.key for item in framer(folder).plan(THREES)} == after  # kept over a restart
 
 
@@ -557,18 +567,134 @@ def test_every_photo_shows_before_any_repeats(folder):
         for _ in range(7):
             show = framer(folder)  # a fresh one each time, like a restart
             item = show.next_item(FRAMED)
-            show.mark_shown(item, FRAMED)
+            show.mark_shown(item)
             assert item.key != last
             last = item.key
             keys.append(last)
         assert len(set(keys)) == 7
 
 
+def test_pictures_keep_changing_while_new_photos_are_searched(folder, settled):
+    for index in range(6):
+        photo(str(folder / f"{index}.jpg"))
+    arranged(framer(folder), THREES)
+    searching, carry_on = threading.Event(), threading.Event()
+
+    def slow(paths):
+        searching.set()
+        assert carry_on.wait(30)
+        return [None] * len(paths)
+
+    photo(str(folder / "new.jpg"))
+    show = FolderFramer(str(folder), str(folder.parent / "state" / "order.json"), None, slow)
+    search = threading.Thread(target=show.prepare)
+    search.start()
+    try:
+        assert searching.wait(30)
+        turns = []
+        worker = threading.Thread(target=lambda: [turns.append(show.next_item(THREES)), show.mark_shown(turns[0])])
+        worker.start()
+        worker.join(20)
+        assert not worker.is_alive() and "new.jpg" not in turns[0].key
+        assert show.pending == 1
+    finally:
+        carry_on.set()
+        search.join(30)
+    show.plan(THREES)
+    assert show.pending == 0
+    assert show._state["round"] == turns[0].key.split("|")  # the search did not undo what was shown
+
+
+def test_a_folder_with_nothing_ready_searches_before_the_first_picture(folder, settled):
+    for index in range(6):
+        photo(str(folder / f"{index}.jpg"))
+    show = FolderFramer(str(folder), str(folder.parent / "state.json"), None, lambda paths: [None] * len(paths))
+    assert len(show.next_item(THREES).photos) == 3
+
+
+def test_recent_photos_stay_away_even_when_all_are_matched_again(folder, settled):
+    for index in range(30):
+        photo(str(folder / f"{index:02}.jpg"), color=(index * 8, 100, 255 - index * 8))
+    show = framer(folder)
+    arranged(show, THREES)
+    order = []
+    for turn in range(40):
+        if turn == 13:  # part way through the second round
+            for index in range(30, 36):
+                photo(str(folder / f"{index}.jpg"), color=(index * 5, 90, 20))
+            arranged(show, THREES)
+        if turn in (17, 25):
+            show = framer(folder)  # a restart
+        item = show.next_item(THREES)
+        show.mark_shown(item)
+        order.append({p.rel for p in item.photos})
+    for one, two, three in zip(order, order[1:], order[2:], strict=False):
+        assert not one & two and not one & three
+    assert len(set().union(*order[:10])) == 30
+    assert {f"{index}.jpg" for index in range(30, 36)} <= set().union(*order[13:22])  # the new ones had their turn soon
+
+
+def test_order_from_an_earlier_version_is_carried_over(folder, settled):
+    for index in range(6):
+        photo(str(folder / f"{index}.jpg"))
+    os.makedirs(folder.parent / "state")
+    (folder.parent / "state" / "order.json").write_text(
+        '{"groups": {"3": [["0.jpg","1.jpg","2.jpg"],["3.jpg","4.jpg","5.jpg"]]}, "matched": {"3": "x"},'
+        ' "shown": ["0.jpg|1.jpg|2.jpg"], "last": "0.jpg|1.jpg|2.jpg"}'
+    )
+    assert framer(folder).next_item(THREES).key == "3.jpg|4.jpg|5.jpg"
+
+
+def test_a_large_album_takes_turns_by_the_day(folder, settled):
+    for index in range(90):
+        photo(str(folder / f"{index:02}.jpg"), taken=f"2026:{index // 30 + 1:02}:01 10:{index % 30:02}:00")
+    show, days = framer(folder), []
+    for day in range(6):
+        settings = FrameSettings(together=3, daily=30, day=f"2027-01-0{day + 1}")
+        arranged(show, settings)
+        today = set()
+        for turn in range(25):
+            if turn == 12:
+                show = framer(folder)  # a restart keeps the day's choice
+            item = show.next_item(settings)
+            show.mark_shown(item)
+            today |= {p.rel for p in item.photos}
+            assert len(item.photos) == 3
+        assert len(today) == 30
+        days.append(today)
+    assert len(set().union(*days[:3])) == 90  # everything once before anything comes round again
+    assert len(set().union(*days[3:])) >= 75
+
+
+def test_photos_added_today_need_not_wait_for_tomorrow(folder, settled):
+    for index in range(40):
+        photo(str(folder / f"{index:02}.jpg"))
+    settings = FrameSettings(together=3, daily=20, day="2027-01-01")
+    show = framer(folder)
+    arranged(show, settings)
+    photo(str(folder / "new.jpg"))
+    assert any("new.jpg" in item.key for item in arranged(show, settings))
+    for index in range(50, 90):
+        photo(str(folder / f"{index}.jpg"))
+    used = {p.rel for item in arranged(show, settings) for p in item.photos}
+    assert len(used) == 25  # only a few more than usual
+    assert len({p.rel for item in arranged(show, THREES) for p in item.photos}) == 81
+
+
+def test_landscapes_go_on_either_side(folder, settled):
+    for index in range(12):
+        photo(str(folder / f"wide{index}.jpg"), (400, 300))
+        photo(str(folder / f"tall{index}.jpg"))
+    items = arranged(framer(folder), THREES)
+    mixed = [item for item in items if {p.portrait for p in item.photos} == {True, False}]
+    assert len(mixed) == 12 and {item.photos[0].portrait for item in mixed} == {True, False}
+
+
 def test_offline_folder_forgets_nothing(folder, settled):
     photo(str(folder / "a.jpg"))
     photo(str(folder / "b.jpg"))
     show = framer(folder)
-    show.mark_shown(show.next_item(FRAMED), FRAMED)
+    show.mark_shown(show.next_item(FRAMED))
     os.rename(folder, str(folder) + "-away")
     assert show.next_item(FRAMED) is None
     os.rename(str(folder) + "-away", folder)
@@ -676,6 +802,52 @@ async def test_uploads_once_then_reuses(hass, folder, show, tv):
     assert tv.count == 2 and tv.current in mine(tv)
 
 
+async def test_a_large_folder_is_copied_to_the_tv_only_once(hass, folder, show, tv):
+    """The usual limit leaves room for a whole album, so nothing is deleted and copied again."""
+    options = {key: value for key, value in show.entry.options.items() if key != "cleanup_max_items"}
+    hass.config_entries.async_update_entry(show.entry, options=options)
+    for index in range(60):
+        photo(str(folder / f"{index}.jpg"), (400, 300))
+    await show.run.async_prepare()
+    for _ in range(130):
+        assert await _async_change_photo(hass, show.entry)
+    assert tv.count == 60 == len(mine(tv))
+
+
+@pytest.mark.parametrize("moment", ["drawing", "uploading", "reusing"])
+async def test_art_never_comes_back_for_somebody_watching_tv(hass, folder, show, tv, moment):
+    """Selecting a picture turns Art Mode on, so look again at the last moment."""
+    photo(str(folder / "a.jpg"), (400, 300))
+    await show.run.async_prepare()
+    if moment == "reusing":
+        photo(str(folder / "b.jpg"), (400, 300))
+        await show.run.async_prepare()
+        for _ in range(2):
+            assert await _async_change_photo(hass, show.entry)
+    before, count = tv.current, tv.count
+
+    def start_watching(real):
+        def _wrapped(*args, **kwargs):
+            tv.status = "off"
+            return real(*args, **kwargs)
+
+        return _wrapped
+
+    target = {
+        "drawing": "custom_components.samsung_frame_art_director.folder_show.render",
+        "uploading": "tests.test_framing.opened",
+        "reusing": "custom_components.samsung_frame_art_director.framing.FolderFramer.next_item",
+    }[moment]
+    module = {"drawing": render, "uploading": opened, "reusing": FolderFramer.next_item}[moment]
+    with patch(target, start_watching(module)):
+        assert not await _async_change_photo(hass, show.entry)
+    assert tv.current == before
+    assert tv.count == count + (moment == "uploading")
+    tv.status = "on"
+    assert await _async_change_photo(hass, show.entry)
+    assert tv.current != before and tv.count <= 2
+
+
 async def test_deleted_replaced_and_recoloured_photos_leave_the_tv(hass, folder, show, tv):
     for name in "abc":
         photo(str(folder / f"{name}.jpg"), (400, 300))
@@ -684,6 +856,7 @@ async def test_deleted_replaced_and_recoloured_photos_leave_the_tv(hass, folder,
     assert len(mine(tv)) == 3
     (folder / "a.jpg").unlink()
     photo(str(folder / "b.jpg"), (500, 300))
+    await show.run.async_prepare()
     for _ in range(4):
         await _async_change_photo(hass, show.entry)
     assert len(mine(tv)) == 2
@@ -989,7 +1162,7 @@ def test_a_better_search_looks_again_and_uses_the_old_result_meanwhile(folder, s
         patch("custom_components.samsung_frame_art_director.framing.PEOPLE_VERSION", 99),
         patch("custom_components.samsung_frame_art_director.framing.PEOPLE_BATCH", 2),
     ):
-        show = FolderFramer(
+        show = Prepared(
             str(folder), str(folder.parent / "state" / "order.json"), None, lambda p: found.extend(p) or [None] * len(p)
         )
         items = show.plan(THREES)

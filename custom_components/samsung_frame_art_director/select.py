@@ -20,6 +20,7 @@ from .const import (
     CONF_MATTE_STYLE,
     CONF_MOUNT_COLOR,
     CONF_MOUNT_CUSTOM,
+    CONF_PHOTOS_EACH_DAY,
     CONF_PORTRAITS_TOGETHER,
     CONF_SLIDESHOW_ENABLED,
     CONF_SLIDESHOW_INTERVAL,
@@ -33,12 +34,14 @@ from .const import (
     MATTE_COLORS,
     MATTE_STYLE_NONE,
     MATTE_STYLES,
+    PHOTOS_EACH_DAY_OPTIONS,
     PORTRAITS_TOGETHER_OPTIONS,
     SLIDESHOW_SOURCE_FOLDER,
     SLIDESHOW_SOURCE_LIBRARY,
     SLIDESHOW_SOURCE_TAGS,
     interval_label,
     parse_change_times,
+    photos_each_day,
     portraits_together,
 )
 from .framing import DEFAULT_MOUNT, MOUNT_CUSTOM, MOUNT_OPTIONS
@@ -59,6 +62,7 @@ async def async_setup_entry(
     entities = [
         SamsungFrameIntervalSelect(entry),
         SamsungFrameChangeTimeSelect(entry),
+        SamsungFramePhotosEachDaySelect(entry),
         SamsungFrameMountColorSelect(entry),
         SamsungFramePortraitsSelect(entry),
         SamsungFrameSlideshowSourceSelect(entry),
@@ -158,6 +162,24 @@ class SamsungFrameChangeTimeSelect(_SamsungFrameChoice):
 
     async def async_select_option(self, option: str) -> None:
         self._save(**{CONF_CHANGE_TIMES: "" if option == CHOICE_NO_TIME else option})
+
+
+class SamsungFramePhotosEachDaySelect(_SamsungFrameChoice):
+    """How many photos take part each day, so a large album need not all be on the TV."""
+
+    _attr_name = "Photos Each Day"
+    _attr_icon = "mdi:calendar-today"
+    _attr_options = PHOTOS_EACH_DAY_OPTIONS
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry, "photos_each_day")
+
+    @property
+    def current_option(self) -> str | None:
+        return photos_each_day(self._entry.options)
+
+    async def async_select_option(self, option: str) -> None:
+        self._save(**{CONF_PHOTOS_EACH_DAY: option})
 
 
 class SamsungFrameMountColorSelect(SelectEntity):

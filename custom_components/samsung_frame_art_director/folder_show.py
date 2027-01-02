@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 
 from .api import canonical_source_identity
 from .const import (
@@ -21,6 +22,8 @@ from .const import (
     DEFAULT_LIBRARY_DIR,
     DEFAULT_RESIZE_MODE,
     DOMAIN,
+    PHOTOS_EACH_DAY_ALL,
+    photos_each_day,
     portraits_together,
     resolve_matte,
 )
@@ -45,11 +48,14 @@ MAX_ATTEMPTS = 5
 
 def frame_settings(options) -> FrameSettings:
     """Read the framing choices from the entry options."""
+    daily = photos_each_day(options)
     return FrameSettings(
         mount=options.get(CONF_MOUNT_COLOR, DEFAULT_MOUNT),
         custom=options.get(CONF_MOUNT_CUSTOM, ""),
         together=int(portraits_together(options)),
         resize=options.get(CONF_RESIZE_MODE, DEFAULT_RESIZE_MODE),
+        daily=0 if daily == PHOTOS_EACH_DAY_ALL else int(daily),
+        day=dt_util.now().date().isoformat(),
     )
 
 
@@ -96,7 +102,7 @@ class FolderShow:
 
         return await asyncio.to_thread(_create)
 
-    async def _async_send(self, framer: FolderFramer, item: Item) -> str | None:
+    async def _async_send(self, framer: FolderFramer, item: Item, only_over_art: bool = False) -> str | None:
         settings = self.settings
 
         async def _draw() -> bytes:
@@ -109,6 +115,7 @@ class FolderShow:
             # The mount is part of the picture, so never add the TV's own too.
             matte="none" if settings.framed else resolve_matte(self._entry.options),
             source_file=framer.identity(item, settings),
+            only_over_art=only_over_art,
         )
 
     def prepare_soon(self) -> None:
@@ -120,12 +127,14 @@ class FolderShow:
 
     async def async_prepare(self) -> None:
         """Get new portraits ready in the background, a few at a time."""
-        if self.settings.together < 3 or not self.settings.framed:
+        if self.settings.together < 2 or not self.settings.framed:
             return
-        await self._async_install_detector()
+        if self.settings.together == 3:
+            await self._async_install_detector()
         while (framer := await self._async_framer()) is not None:
+            await asyncio.to_thread(framer.prepare)
             await asyncio.to_thread(framer.plan, self.settings)
-            if not framer.pending:
+            if not framer.remaining:
                 return
             await asyncio.sleep(1)
 
@@ -141,8 +150,11 @@ class FolderShow:
         except Exception as err:  # noqa: BLE001 - photos must show without it
             _LOGGER.warning("The face detector could not be installed: %s", err)
 
-    async def async_show_next(self, folder: str | None = None) -> bool:
-        """Show the next photo or pair. Unreadable photos are skipped."""
+    async def async_show_next(self, folder: str | None = None, only_over_art: bool = False) -> bool:
+        """Show the next photo or group. Unreadable photos are skipped.
+
+        ``only_over_art`` gives up if somebody starts watching meanwhile.
+        """
         async with self._lock:
             if self.settings.together == 3:
                 await self._async_install_detector()
@@ -154,14 +166,14 @@ class FolderShow:
                     _LOGGER.warning("No photos to show in %s", framer.folder)
                     return False
                 try:
-                    content_id = await self._async_send(framer, item)
+                    content_id = await self._async_send(framer, item, only_over_art)
                 except FramingError as err:
                     _LOGGER.debug("Could not draw %s", err)
                     await asyncio.to_thread(framer.mark_unreadable, item)
                     continue
                 if not content_id:
                     return False
-                await asyncio.to_thread(framer.mark_shown, item, self.settings)
+                await asyncio.to_thread(framer.mark_shown, item)
                 return True
             _LOGGER.warning("None of the last %s pictures could be drawn, so the photo stays as it is", MAX_ATTEMPTS)
             return False
@@ -175,7 +187,7 @@ class FolderShow:
             if item is None:
                 return False
             try:
-                return bool(await self._async_send(framer, item))
+                return bool(await self._async_send(framer, item, only_over_art=True))
             except FramingError as err:
                 _LOGGER.warning("Could not draw %s", err)
                 return False

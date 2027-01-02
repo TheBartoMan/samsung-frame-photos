@@ -23,16 +23,21 @@ Put photos in `/media/frame/library` (subfolders are fine). That is all you need
 - Three portraits share the screen with one even border. Only their sides are trimmed, and the trim moves to keep faces in. No photo loses more than a quarter of its width.
 - Photos whose people are too spread out, or that are in a folder called `whole`, are never trimmed and are shown in pairs.
 - Photos that share the screen come from the same event where possible, such as a holiday, going by when and where they were taken. Among those, they are chosen to suit each other in brightness and colour. When photos are added or removed, they are all matched again at the next round.
-- Landscapes share with a portrait that suits them, or are shown whole if they are very wide.
+- Landscapes share with a portrait that suits them, some on the left and some on the right, or are shown whole if they are very wide.
 - Faces are found on your own system. No photos are sent anywhere.
 - JPEG, PNG, WebP and iPhone HEIC photos are supported and turned the right way up. Originals are only read.
-- Every photo is shown before any repeats. Deleted or replaced photos are removed from the TV.
+- Every photo is shown before any repeats, and the ones seen most recently come back last, even after a restart or when photos are added. Deleted or replaced photos are removed from the TV.
+- New photos are prepared in the background and join in when they are ready. The slideshow carries on meanwhile.
+- Each picture is copied to the TV once and then reused. **Max items on TV** (150 to start with, in the cleanup options) should be higher than your number of pictures, or the TV has to delete and copy them again each round. A picture takes about 2.5 MB.
+- With a large album, **Photos Each Day** uses a different selection each day, starting with the photos not seen for longest. Only that selection is kept on the TV.
+- The slideshow never interrupts the TV: it checks that art is still on right before a picture goes up.
 
 | Entity | What it does |
 | --- | --- |
 | Change Photo Every | Never, or a time from 30 seconds to 1 day |
 | Also Change At | One set time each day, if you want it |
 | New Photo When Art Starts | Change the photo when Art Mode starts |
+| Photos Each Day | All, or 50 to 400 |
 | Portraits Side by Side | 1, 2 or 3 portraits on screen |
 | Border Colour | Fourteen colours, Auto, or No mount |
 

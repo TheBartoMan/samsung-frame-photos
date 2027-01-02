@@ -82,6 +82,8 @@ PEOPLE_BATCH = 2
 PEOPLE_VERSION = 2
 # Photos taken no more than this far apart belong to one event, such as a holiday.
 EVENT_DAYS = 3
+# When only some photos are used each day, this many of one event come together.
+DAY_BUNCH = 12
 EVENT_KM = 300
 SAME_PLACE_KM = 50
 # What mixing events costs, on the scale of look_distance.
@@ -116,6 +118,8 @@ class FrameSettings:
     custom: str = ""
     together: int = 3
     resize: str = "crop"
+    daily: int = 0  # how many photos take part each day; 0 is all of them
+    day: str = ""
 
     @property
     def framed(self) -> bool:
@@ -577,25 +581,32 @@ class FolderFramer:
         self._state_path = state_path
         self._allowed = allowed or (lambda _path: True)
         self._find_people = find_people
-        self.pending = 0
+        self.pending = 0  # of the photos in use today
+        self.remaining = 0  # of them all
         self._lock = threading.RLock()
+        self._preparing = threading.Lock()  # held while searching, which must never hold up a picture
         # rel -> (size, mtime_ns, portrait, taken, shape, place); None marks an unreadable file
         self._seen: dict[str, tuple] = {}
         self._state = self._read_state()
 
     # -- saved state -------------------------------------------------------
     def _read_state(self) -> dict[str, Any]:
-        empty: dict[str, Any] = {"groups": {}, "people": {}, "looks": {}, "matched": {}, "shown": [], "last": None}
+        empty: dict[str, Any] = {"groups": {}, "people": {}, "looks": {}, "matched": {}, "round": [], "seen": {}, "day": {}, "last": None}
         try:
             with open(self._state_path, encoding="utf-8") as handle:
                 saved = json.load(handle)
             groups = saved.get("groups") or {"2": saved.get("pairs", [])}
+            if "seen" not in saved:  # written before each photo was remembered by itself
+                shown = list(dict.fromkeys(rel for key in saved["shown"] for rel in str(key).split("|")))
+                saved["round"], saved["seen"] = shown, {rel: turn for turn, rel in enumerate(shown, 1)}
             return {
                 "groups": {str(kind): [[str(rel) for rel in group] for group in found] for kind, found in groups.items()},
                 "people": dict(saved.get("people", {})),
                 "looks": dict(saved.get("looks", {})),
                 "matched": dict(saved.get("matched", {})),
-                "shown": [str(key) for key in saved["shown"]],
+                "round": [str(rel) for rel in saved["round"]],
+                "seen": {str(rel): int(turn) for rel, turn in saved["seen"].items()},
+                "day": dict(saved.get("day", {})),
                 "last": saved.get("last"),
             }
         except FileNotFoundError:
@@ -666,17 +677,48 @@ class FolderFramer:
             if not photos:
                 # Empty, or a network folder that is offline: forget nothing.
                 return []
-            if not settings.framed or settings.together < 2:
-                return [Item((photo,)) for photo in photos]
             before = json.dumps(self._state, sort_keys=True)
-            photos = with_events(self._with_looks(self._with_people(photos)))
+            everything = photos
+            photos = self._todays(with_events(everything), settings)
+            if not settings.framed or settings.together < 2:
+                if json.dumps(self._state, sort_keys=True) != before:
+                    self._write_state()
+                return [Item((photo,)) for photo in photos]
+            photos = self._with_findings(photos, everything)
             ready = [photo for photo in photos if photo.rel in self._state["people"] or not self._find_people]
             settled = time.time() - max(photo.changed for photo in photos) >= SETTLE_SECONDS
             items = self._arrange(ready, settings.together, settled and not self.pending, new_round)
             if json.dumps(self._state, sort_keys=True) != before:
                 self._write_state()
-            # New photos wait while they are prepared, unless there is nothing else.
+            # New photos wait until they are prepared, unless there is nothing else.
             return items or [Item((photo,)) for photo in photos]
+
+    def _todays(self, photos: list[Photo], settings: FrameSettings) -> list[Photo]:
+        """Return the photos that take part today, those not seen for longest first in line."""
+        if not settings.daily:
+            self._state["day"] = {}
+            return photos
+        present, day = {photo.rel for photo in photos}, self._state["day"]
+        if (day.get("date"), day.get("limit")) != (settings.day, settings.daily):
+            seen = self._state["seen"]
+            events: dict[tuple, list[Photo]] = {}
+            for photo in sorted(photos, key=lambda p: (seen.get(p.rel, 0), p.taken, p.rel)):
+                events.setdefault((photo.event, photo.rel in seen), []).append(photo)
+            # A dozen or so from each event, so there are good companions for each photo.
+            bunches = [group[i : i + DAY_BUNCH] for group in events.values() for i in range(0, len(group), DAY_BUNCH)]
+            random.shuffle(bunches)
+            bunches.sort(key=lambda bunch: sum(seen.get(photo.rel, 0) for photo in bunch) / len(bunch))
+            chosen = [photo.rel for bunch in bunches for photo in bunch][: settings.daily]
+            day = {"date": settings.day, "limit": settings.daily, "photos": chosen, "known": sorted(present)}
+            self._state.update(day=day, round=[], matched={})
+        elif present - set(day["known"]):
+            # Photos added today join in straight away, unless there are very many.
+            added = sorted(present - set(day["known"]))
+            room = settings.daily + settings.daily // 4 - len(present & set(day["photos"]))
+            day["photos"] += added[: max(0, room)]
+            day["known"] = sorted({*day["known"], *added})
+        today = set(day["photos"])
+        return [photo for photo in photos if photo.rel in today]
 
     def _kept(self, kind: str, size: int, photos: list[Photo]) -> tuple[list[tuple[Photo, ...]], list[Photo]]:
         """Return saved groups that are still complete, and the other photos."""
@@ -724,7 +766,9 @@ class FolderFramer:
                 loose = [other for other in loose if other not in group]
                 for other in group[1:]:
                     turns[other.rel] += 1
-            items.append(Item(group or (photo,)))
+            # Half of the landscapes go on the right, always the same ones.
+            right = group and hashlib.sha256(photo.rel.encode()).digest()[0] % 2
+            items.append(Item(group[::-1] if right else group or (photo,)))
         while loose:
             first = loose.pop(0)
             group = None
@@ -748,83 +792,115 @@ class FolderFramer:
         facts = ["events", *([p.rel, p.size, p.mtime_ns] for p in photos)]  # the word marks how they are matched
         return hashlib.sha256(json.dumps(facts).encode()).hexdigest()[:16]
 
-    def _with_looks(self, photos: list[Photo]) -> list[Photo]:
-        """Add how bright and colourful each photo is, a few new ones each time."""
-        known = self._state["looks"]
-        sizes = {photo.rel: [photo.size, photo.mtime_ns] for photo in photos}
-        for rel in [rel for rel, value in known.items() if value[:2] != sizes.get(rel)]:
-            del known[rel]
-        missing = [photo for photo in photos if photo.rel not in known]
-        for photo in missing[:SEARCH_BATCH]:
-            try:
-                look = list(measure_look(load_photo(photo.path)))
-            except Exception as err:  # noqa: BLE001 - it can still be shown, just not matched
-                _LOGGER.debug("No colours from %s: %s", photo.rel, err)
-                look = None
-            known[photo.rel] = [photo.size, photo.mtime_ns, look]
-        self.pending = max(self.pending, len(missing) - SEARCH_BATCH)
-        return [replace(p, look=tuple(known[p.rel][2])) if p.rel in known and known[p.rel][2] else p for p in photos]
+    def prepare(self) -> None:
+        """Look at a few new photos: who is in them, and their colours. This is slow."""
+        with self._preparing:
+            with self._lock:
+                photos = self.scan()
+                today = set(self._state["day"].get("photos", ()))
+                photos.sort(key=lambda photo: photo.rel not in today)
+                people, looks = self._unsearched(photos)[:PEOPLE_BATCH], self._unmeasured(photos)[:SEARCH_BATCH]
+                find_people = self._find_people
+            found: dict[str, list[Any]] = {}
+            if people and find_people:
+                try:
+                    areas = find_people([photo.path for photo in people])
+                except Exception as err:  # noqa: BLE001 - never risk cutting people out
+                    _LOGGER.warning("Photos will not be trimmed, as people cannot be found in them here: %s", err)
+                    self._find_people = None
+                else:
+                    for photo, area in zip(people, areas, strict=True):
+                        found[photo.rel] = [photo.size, photo.mtime_ns, list(area) if area else None, PEOPLE_VERSION]
+            measured: dict[str, list[Any]] = {}
+            for photo in looks:
+                try:
+                    look = list(measure_look(load_photo(photo.path)))
+                except Exception as err:  # noqa: BLE001 - it can still be shown, just not matched
+                    _LOGGER.debug("No colours from %s: %s", photo.rel, err)
+                    look = None
+                measured[photo.rel] = [photo.size, photo.mtime_ns, look]
+            if found or measured:
+                with self._lock:
+                    self._state["people"].update(found)
+                    self._state["looks"].update(measured)
+                    self._write_state()
 
-    def _with_people(self, photos: list[Photo]) -> list[Photo]:
-        """Add where the people are, searching a few new photos each time."""
+    def _unsearched(self, photos: list[Photo]) -> list[Photo]:
+        """Return the photos to look for people in, new ones first."""
         known = self._state["people"]
-        for photo in photos:
-            if photo.rel in known and known[photo.rel][:2] != [photo.size, photo.mtime_ns]:
-                del known[photo.rel]
-        for rel in set(known) - {photo.rel for photo in photos}:
-            del known[rel]
         # What an earlier version found stays in use until this one has looked.
-        missing = [p for p in photos if p.rel not in known or known[p.rel][3:] != [PEOPLE_VERSION]]
-        missing.sort(key=lambda photo: photo.rel in known)
-        if missing and self._find_people:
-            batch, missing = missing[:PEOPLE_BATCH], missing[PEOPLE_BATCH:]
-            try:
-                found = self._find_people([photo.path for photo in batch])
-            except Exception as err:  # noqa: BLE001 - never risk cutting people out
-                _LOGGER.warning("Photos will not be trimmed, as people cannot be found in them here: %s", err)
-                self._find_people = None
-            else:
-                for photo, people in zip(batch, found, strict=True):
-                    known[photo.rel] = [photo.size, photo.mtime_ns, list(people) if people else None, PEOPLE_VERSION]
-        self.pending = len(missing) if self._find_people else 0
+        missing = [p for p in photos if known.get(p.rel, [])[:2] != [p.size, p.mtime_ns] or known[p.rel][3:] != [PEOPLE_VERSION]]
+        today = set(self._state["day"].get("photos", ()))
+        return sorted(missing, key=lambda p: (p.rel in known, p.rel not in today)) if self._find_people else []
+
+    def _unmeasured(self, photos: list[Photo]) -> list[Photo]:
+        known = self._state["looks"]
+        return [photo for photo in photos if known.get(photo.rel, [])[:2] != [photo.size, photo.mtime_ns]]
+
+    def _with_findings(self, photos: list[Photo], everything: list[Photo]) -> list[Photo]:
+        """Add what is known about each photo, and forget the ones that have gone."""
+        sizes = {photo.rel: [photo.size, photo.mtime_ns] for photo in everything}
+        for known in (self._state["people"], self._state["looks"]):
+            for rel in [rel for rel, value in known.items() if value[:2] != sizes.get(rel)]:
+                del known[rel]
+        people, looks = self._state["people"], self._state["looks"]
+        self.pending = max(len(self._unsearched(photos)), len(self._unmeasured(photos)))
+        self.remaining = max(len(self._unsearched(everything)), len(self._unmeasured(everything)))
 
         def keep(photo: Photo):
-            if WHOLE_FOLDER in photo.rel.lower().split("/")[:-1] or photo.rel not in known:
+            if WHOLE_FOLDER in photo.rel.lower().split("/")[:-1] or photo.rel not in people:
                 return EVERYTHING
-            people = known[photo.rel][2]
-            return tuple(people) if people else None
+            area = people[photo.rel][2]
+            return tuple(area) if area else None
 
-        return [replace(photo, people=keep(photo)) for photo in photos]
+        def look(photo: Photo):
+            found = looks.get(photo.rel, [None])[-1]
+            return tuple(found) if found else photo.look
+
+        return [replace(photo, people=keep(photo), look=look(photo)) for photo in photos]
+
+    def _nothing_ready(self, settings: FrameSettings) -> bool:
+        with self._lock:
+            if not settings.framed or settings.together < 2 or not self._find_people:
+                return False
+            items = self.plan(settings)
+            return bool(items) and not any(p.rel in self._state["people"] for item in items for p in item.photos)
 
     def next_item(self, settings: FrameSettings) -> Item | None:
-        """Pick at random from the pictures not yet shown this time round."""
+        """Pick a picture not yet shown this time round, from those not seen for longest."""
+        if self._nothing_ready(settings):
+            self.prepare()
         with self._lock:
             items = self.plan(settings)
             if not items:
                 return None
-            shown = set(self._state["shown"])
-            waiting = [item for item in items if item.key not in shown]
+            shown, seen = set(self._state["round"]), self._state["seen"]
+            waiting = [item for item in items if any(photo.rel not in shown for photo in item.photos)]
             if not waiting:
-                self._state["shown"] = []
+                # Every photo has had its turn.
+                self._state["round"] = []
                 items = self.plan(settings, new_round=True) or items
-                last = set((self._state["last"] or "").split("|"))
-                waiting = (
-                    [item for item in items if last.isdisjoint(photo.rel for photo in item.photos)]
-                    or [item for item in items if item.key != self._state["last"]]
-                    or items
-                )
-            return random.choice(waiting)
+                waiting = [item for item in items if item.key != self._state["last"]] or items
+            # Still a surprise, but what was on recently comes late in the round.
+            random.shuffle(waiting)
+            waiting.sort(key=lambda item: max(seen.get(photo.rel, 0) for photo in item.photos))
+            return random.choice(waiting[: (len(waiting) + 1) // 2])
 
     def last_item(self, settings: FrameSettings) -> Item | None:
         """Return the picture shown most recently, if it still exists."""
         return next((item for item in self.plan(settings) if item.key == self._state["last"]), None)
 
-    def mark_shown(self, item: Item, settings: FrameSettings) -> None:
+    def mark_shown(self, item: Item) -> None:
         """Remember a picture the TV accepted."""
         with self._lock:
-            keys = {other.key for other in self.plan(settings)}
-            shown = [key for key in self._state["shown"] if key in keys and key != item.key]
-            self._state["shown"] = [*shown, item.key]
+            rels = [photo.rel for photo in item.photos]
+            seen = self._state["seen"]
+            turn = max(seen.values(), default=0) + 1
+            seen.update(dict.fromkeys(rels, turn))
+            self._state["round"] = list(dict.fromkeys([*self._state["round"], *rels]))
+            if self._seen:  # not while a network folder is offline
+                self._state["seen"] = {rel: when for rel, when in seen.items() if rel in self._seen}
+                self._state["round"] = [rel for rel in self._state["round"] if rel in self._seen]
             self._state["last"] = item.key
             self._write_state()
 

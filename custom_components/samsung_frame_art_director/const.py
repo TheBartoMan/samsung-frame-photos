@@ -43,7 +43,8 @@ DB_DIR = "samsung_frame_director"
 DB_FILE = "art_library.db"
 
 # Cleanup defaults
-DEFAULT_CLEANUP_MAX_ITEMS = 50
+# A picture is about 2.5 MB. Below the number in use, each round would delete and copy them all again.
+DEFAULT_CLEANUP_MAX_ITEMS = 150
 DEFAULT_CLEANUP_PRESERVE_CURRENT = True
 DEFAULT_CLEANUP_ONLY_INTEGRATION_MANAGED = True
 DEFAULT_CLEANUP_DRY_RUN = False
@@ -100,6 +101,9 @@ CONF_PAIR_PORTRAITS = "pair_portraits"  # Replaced by the setting below
 CONF_PORTRAITS_TOGETHER = "portraits_together"
 PORTRAITS_TOGETHER_OPTIONS = ["1", "2", "3"]
 DEFAULT_PORTRAITS_TOGETHER = "3"
+CONF_PHOTOS_EACH_DAY = "photos_each_day"
+PHOTOS_EACH_DAY_ALL = "All"
+PHOTOS_EACH_DAY_OPTIONS = [PHOTOS_EACH_DAY_ALL, "50", "100", "200", "400"]
 CONF_NEW_PHOTO_ON_ART_MODE = "new_photo_on_art_mode"
 DEFAULT_NEW_PHOTO_ON_ART_MODE = True
 CONF_CHANGE_TIMES = "change_times"
@@ -109,6 +113,8 @@ CHANGE_TIMES_PATTERN = r"^\s*((([01]?\d|2[0-3]):[0-5]\d)(\s*,\s*([01]?\d|2[0-3])
 CHOICE_NEVER = "Never"
 CHOICE_NO_TIME = "No set time"
 INTERVAL_MINUTES = (0.5, 1, 3, 5, 10, 15, 30, 60, 120, 240, 480, 720, 1440)
+# What the TV answers when art is on.
+ART_MODE_ON = ("on", "true", "1")
 # Art Mode can flicker on while a TV is being switched on or off.
 ART_MODE_SETTLE_SECONDS = 10
 # Handshakes an awake TV may leave hanging before the user is asked to approve it.
@@ -193,6 +199,12 @@ def portraits_together(options) -> str:
     if chosen in PORTRAITS_TOGETHER_OPTIONS:
         return chosen
     return "1" if options.get(CONF_PAIR_PORTRAITS) is False else DEFAULT_PORTRAITS_TOGETHER
+
+
+def photos_each_day(options) -> str:
+    """Return how many photos take part each day."""
+    chosen = options.get(CONF_PHOTOS_EACH_DAY)
+    return chosen if chosen in PHOTOS_EACH_DAY_OPTIONS else PHOTOS_EACH_DAY_ALL
 
 
 def resolve_matte(options) -> str:
