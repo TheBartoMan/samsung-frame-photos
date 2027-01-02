@@ -45,7 +45,7 @@ def _client(host: str) -> MagicMock:
     return client
 
 
-async def test_media_player_coordinator_is_owned_by_its_config_entry(hass):
+async def test_media_player_coordinator_is_owned_by_its_config_entry(hass, caplog):
     """The media-player platform needs no global hass.data client mirror."""
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -58,6 +58,7 @@ async def test_media_player_coordinator_is_owned_by_its_config_entry(hass):
     client.async_get_state = AsyncMock(
         side_effect=[
             {"status": "on", "content_id": "MY-FRAME"},
+            DeviceUnavailableError("offline"),
             DeviceUnavailableError("offline"),
             {"status": "on", "content_id": "MY-RECOVERED"},
         ]
@@ -77,7 +78,12 @@ async def test_media_player_coordinator_is_owned_by_its_config_entry(hass):
     assert entity.available is True
 
     await entry.runtime_data.coordinator.async_refresh()
+    await entry.runtime_data.coordinator.async_refresh()
     assert entity.available is False
+    # A switched-off TV is reported once, without a traceback
+    errors = [record for record in caplog.records if record.levelname == "ERROR"]
+    assert len(errors) == 1
+    assert not errors[0].exc_info
 
     await entry.runtime_data.coordinator.async_refresh()
     assert entity.available is True

@@ -12,9 +12,10 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
-from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator
+from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .api import DeviceUnavailableError
 from .compat import create_entry_coordinator
 from .const import CONF_DUID, DOMAIN, resolve_matte
 from .media_source import split_media_identifier
@@ -34,7 +35,11 @@ async def async_setup_entry(
 
     async def async_update_data():
         """Fetch art-mode status + current artwork over a single connection."""
-        return await client.async_get_state()
+        try:
+            return await client.async_get_state()
+        except DeviceUnavailableError as err:
+            # A TV that is switched off is normal: say so once, not as a crash at every poll
+            raise UpdateFailed(str(err)) from err
 
     coordinator = create_entry_coordinator(
         hass,
