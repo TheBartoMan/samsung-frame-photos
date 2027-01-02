@@ -17,6 +17,7 @@ from .const import (
     DOMAIN,
 )
 from .runtime import SamsungFrameConfigEntry
+from .tv_setting import TvSettingMixin
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -124,16 +125,10 @@ class SamsungFrameGalleryPage(NumberEntity):
         self.async_write_ha_state()
 
 
-class _SamsungFrameArtSetting(NumberEntity):
-    """Base for Art-Mode display settings read from / written to the TV.
-
-    These don't poll (to avoid extra TV connections); the value is read once
-    when added and updated optimistically on change. Changes made with the TV
-    remote won't be reflected until HA restarts.
-    """
+class _SamsungFrameArtSetting(TvSettingMixin, NumberEntity):
+    """Base for Art-Mode display settings read from / written to the TV."""
 
     _attr_has_entity_name = True
-    _attr_should_poll = False
     _attr_native_step = 1
 
     def __init__(self, entry: ConfigEntry, client, suffix: str) -> None:
@@ -166,10 +161,8 @@ class SamsungFrameBrightness(_SamsungFrameArtSetting):
     def __init__(self, entry: ConfigEntry, client) -> None:
         super().__init__(entry, client, "art_brightness")
 
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
+    async def _async_read(self) -> None:
         self._value = await self._client.async_get_brightness()
-        self.async_write_ha_state()
 
     async def async_set_native_value(self, value: float) -> None:
         await self._client.async_set_brightness(int(value))
@@ -189,10 +182,8 @@ class SamsungFrameColorTemperature(_SamsungFrameArtSetting):
     def __init__(self, entry: ConfigEntry, client) -> None:
         super().__init__(entry, client, "art_color_temp")
 
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
+    async def _async_read(self) -> None:
         self._value = await self._client.async_get_color_temperature()
-        self.async_write_ha_state()
 
     async def async_set_native_value(self, value: float) -> None:
         await self._client.async_set_color_temperature(int(value))
@@ -213,14 +204,12 @@ class SamsungFrameMotionSensitivity(_SamsungFrameArtSetting):
     def __init__(self, entry: ConfigEntry, client) -> None:
         super().__init__(entry, client, "motion_sensitivity")
 
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
+    async def _async_read(self) -> None:
         val = await self._client.async_get_artmode_setting("motion_sensitivity")
         try:
             self._value = int(val) if val is not None else None
         except (ValueError, TypeError):
             self._value = None
-        self.async_write_ha_state()
 
     async def async_set_native_value(self, value: float) -> None:
         await self._client.async_set_motion_sensitivity(int(value))

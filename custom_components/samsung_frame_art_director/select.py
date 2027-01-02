@@ -43,6 +43,7 @@ from .const import (
 )
 from .framing import DEFAULT_MOUNT, MOUNT_CUSTOM, MOUNT_OPTIONS
 from .runtime import SamsungFrameConfigEntry
+from .tv_setting import TvSettingMixin
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -346,7 +347,7 @@ class SamsungFrameMatteColorSelect(SelectEntity):
         self.async_write_ha_state()
 
 
-class SamsungFrameMotionTimerSelect(SelectEntity):
+class SamsungFrameMotionTimerSelect(TvSettingMixin, SelectEntity):
     """Art Mode motion timer (auto-off after motion). Backed by the TV."""
 
     _attr_has_entity_name = True
@@ -354,7 +355,6 @@ class SamsungFrameMotionTimerSelect(SelectEntity):
     _attr_name = "Motion Timer"
     _attr_icon = "mdi:timer-outline"
     _attr_options = ART_MOTION_TIMER_OPTIONS
-    _attr_should_poll = False
 
     def __init__(self, entry: ConfigEntry, client) -> None:
         self._entry = entry
@@ -373,12 +373,10 @@ class SamsungFrameMotionTimerSelect(SelectEntity):
     def current_option(self) -> str | None:
         return self._current
 
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
+    async def _async_read(self) -> None:
         val = await self._client.async_get_artmode_setting("motion_timer")
         val = str(val) if val is not None else None
         self._current = val if val in self._attr_options else None
-        self.async_write_ha_state()
 
     async def async_select_option(self, option: str) -> None:
         await self._client.async_set_motion_timer(option)

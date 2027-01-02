@@ -880,20 +880,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
         await client.async_initialize_database()
     except Exception as err:  # noqa: BLE001
         raise ConfigEntryNotReady(f"Library database initialization failed: {err}") from err
+    waiting = False
     try:
         # Validate the saved token without opening a new pairing flow. An
         # explicit rejection, and a handshake that never completes against a
         # TV that is demonstrably reachable, both start reauth — the latter is
         # the on-screen approval dialog, which only the user can clear.
-        # Genuine unreachability and missing device information remain
-        # retryable setup failures.
         await client.async_connect_and_pair()
     except AuthenticationRejectedError as err:
         _LOGGER.debug("Client pairing failed (auth): %r", err, exc_info=True)
         raise ConfigEntryAuthFailed from err
     except Exception as err:  # noqa: BLE001
+        # Most often the TV is simply off. Start anyway, so every setting can be
+        # used, and sign in once the regular check finds the TV.
+        _LOGGER.info("The TV at %s is not reachable yet; starting without it", host)
         _LOGGER.debug("Client connect_and_pair failed: %r", err, exc_info=True)
-        raise ConfigEntryNotReady from err
+        waiting = True
 
     # If we obtained a new token, persist it into the ConfigEntry
     if client.token and client.token != entry.data.get("token"):
@@ -907,7 +909,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
         registry.async_remove(old)
     show = FolderShow(hass, entry, client)
     client.set_show_file(show.async_show_file)
-    entry.runtime_data = SamsungFrameRuntimeData(client=client, show=show, look=show.settings.key)
+    entry.runtime_data = SamsungFrameRuntimeData(client=client, show=show, look=show.settings.key, waiting=waiting)
 
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

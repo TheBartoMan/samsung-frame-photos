@@ -111,6 +111,13 @@ CHOICE_NO_TIME = "No set time"
 INTERVAL_MINUTES = (1, 3, 5, 10, 15, 30, 60, 120, 240, 480, 720, 1440)
 # Art Mode can flicker on while a TV is being switched on or off.
 ART_MODE_SETTLE_SECONDS = 10
+# Handshakes an awake TV may leave hanging before the user is asked to approve it.
+UNANSWERED_LIMIT = 3
+
+
+def signal_tv_changed(entry_id: str) -> str:
+    """Return the signal sent when the TV comes within reach, or goes."""
+    return f"{DOMAIN}_{entry_id}_tv_changed"
 
 # Image preprocessing
 CONF_RESIZE_MODE = "resize_mode"

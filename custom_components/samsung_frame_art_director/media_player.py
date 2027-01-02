@@ -9,15 +9,16 @@ from homeassistant.components.media_player import MediaPlayerEntity
 from homeassistant.components.media_player.const import MediaPlayerEntityFeature
 from homeassistant.components.media_source.models import MediaSourceItem
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import DeviceUnavailableError
+from .api import AuthenticationRejectedError, DeviceUnavailableError, PairingTimeoutError
 from .compat import create_entry_coordinator
-from .const import CONF_DUID, DOMAIN, resolve_matte
+from .const import CONF_DUID, DOMAIN, UNANSWERED_LIMIT, resolve_matte, signal_tv_changed
 from .media_source import split_media_identifier
 from .runtime import SamsungFrameConfigEntry
 from .targets import loaded_frame_target
@@ -31,12 +32,25 @@ async def async_setup_entry(
     async_add_entities,
 ) -> None:
     """Set up the Samsung Frame media player from a config entry."""
-    client = entry.runtime_data.client
+    runtime = entry.runtime_data
+    client = runtime.client
 
     async def async_update_data():
         """Fetch art-mode status + current artwork over a single connection."""
         try:
+            if runtime.waiting:
+                await client.async_connect_when_awake()
+                runtime.waiting, runtime.unanswered = False, 0
+                if client.token and client.token != entry.data.get("token"):
+                    hass.config_entries.async_update_entry(entry, data={**entry.data, "token": client.token})
             return await client.async_get_state()
+        except PairingTimeoutError as err:
+            runtime.unanswered += 1
+            if runtime.unanswered >= UNANSWERED_LIMIT:
+                raise ConfigEntryAuthFailed(str(err)) from err
+            raise UpdateFailed(str(err)) from err
+        except AuthenticationRejectedError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
         except DeviceUnavailableError as err:
             # A TV that is switched off is normal: say so once, not as a crash at every poll
             raise UpdateFailed(str(err)) from err
@@ -49,9 +63,20 @@ async def async_setup_entry(
         update_method=async_update_data,
         update_interval=dt_util.dt.timedelta(seconds=30),
     )
-    entry.runtime_data.coordinator = coordinator
+    runtime.coordinator = coordinator
 
-    await coordinator.async_config_entry_first_refresh()
+    # A TV that is off must not hold anything up; it is checked again every 30 seconds.
+    await coordinator.async_refresh()
+    reached = coordinator.last_update_success
+
+    @callback
+    def _tv_changed() -> None:
+        nonlocal reached
+        if coordinator.last_update_success != reached:
+            reached = coordinator.last_update_success
+            async_dispatcher_send(hass, signal_tv_changed(entry.entry_id))
+
+    entry.async_on_unload(coordinator.async_add_listener(_tv_changed))
 
     async_add_entities([SamsungFrameMediaPlayer(hass, entry, coordinator)])
     # NOTE: the set_artmode / upload_art / rotate_art_now services are registered

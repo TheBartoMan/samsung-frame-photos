@@ -1330,6 +1330,28 @@ class SamsungFrameClient:
             f"Unable to validate saved authentication for {self._host}"
         ) from last_error
 
+    async def async_connect_when_awake(self) -> None:
+        """Check the saved sign-in, unless the TV says it is in standby.
+
+        A TV in standby can leave the handshake hanging, which looks just like
+        one that is waiting for someone to approve this device.
+        """
+
+        def _read() -> str:
+            info = self._make_tv(timeout=REACHABILITY_PROBE_TIMEOUT_SECONDS).rest_device_info()
+            device = info.get("device") if isinstance(info, dict) else None
+            return str((device or {}).get("PowerState", "on")).lower()
+
+        try:
+            power = await self._async_run_blocking_contained(_read, REACHABILITY_PROBE_TIMEOUT_SECONDS)
+        except Exception as err:  # noqa: BLE001
+            # Off, or one of the TVs that never answer this: signing in will tell.
+            _LOGGER.debug("Client: no power state from %s: %r", self._host, err)
+            power = "unknown"
+        if power == "standby":
+            raise DeviceUnavailableError(f"{self._host} is in standby")
+        await self.async_connect_and_pair()
+
     async def _async_device_is_reachable(self, port: int) -> bool:
         """Check REST, then the Remote transport without another pairing attempt.
 

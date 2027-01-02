@@ -340,8 +340,10 @@ while preserving favorites and the currently-displayed image.
    `UnauthorizedError` becomes `AuthenticationRejectedError` and then
    `ConfigEntryAuthFailed`, which starts the **reauth flow**
    (`async_step_reauth` → `async_step_reauth_confirm`) once. Offline/timeouts or
-   missing device info become `ConfigEntryNotReady`, so HA retries without an
-   approval prompt. A rotated token is persisted and the obsolete pairing file
+   missing device info do not stop setup: every setting stays usable, and the
+   regular 30-second check signs in once the TV answers. A TV that reports
+   standby is left alone, and only three unanswered handshakes in a row, or a
+   rejection, ask the user to approve again. A rotated token is persisted and the obsolete pairing file
    is removed after successful validation.
 
 User-entered hosts are cleaned by `_normalize_host()` (trims whitespace,

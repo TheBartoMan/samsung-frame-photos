@@ -1279,19 +1279,8 @@ async def test_action_rejects_an_unknown_target(hass):
     client.async_set_artmode.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    ("client_error", "setup_error"),
-    [
-        (AuthenticationRejectedError("rejected"), ConfigEntryAuthFailed),
-        (DeviceUnavailableError("offline"), ConfigEntryNotReady),
-    ],
-)
-async def test_setup_maps_auth_and_reachability_failures_separately(
-    hass,
-    client_error,
-    setup_error,
-):
-    """HA starts reauth only for rejection and retries an offline device."""
+async def test_setup_starts_reauth_only_for_rejection(hass):
+    """A rejected sign-in asks the user; an offline TV is in test_tv_off.py."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={"host": "frame.local", "port": 8002, "token": "SAVED"},
@@ -1299,14 +1288,14 @@ async def test_setup_maps_auth_and_reachability_failures_separately(
     entry.add_to_hass(hass)
     client = MagicMock()
     client.async_initialize_database = AsyncMock()
-    client.async_connect_and_pair = AsyncMock(side_effect=client_error)
+    client.async_connect_and_pair = AsyncMock(side_effect=AuthenticationRejectedError("rejected"))
 
     with (
         patch(
             "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
             return_value=client,
         ),
-        pytest.raises(setup_error),
+        pytest.raises(ConfigEntryAuthFailed),
     ):
         await async_setup_entry(hass, entry)
 

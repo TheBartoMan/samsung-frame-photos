@@ -91,6 +91,7 @@ async def test_media_player_coordinator_is_owned_by_its_config_entry(hass, caplo
         "status": "on",
         "content_id": "MY-RECOVERED",
     }
+    await entry.runtime_data.coordinator.async_shutdown()
 
 
 async def test_setup_migrates_legacy_database_into_entry_owned_database(

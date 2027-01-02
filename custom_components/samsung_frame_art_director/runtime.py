@@ -28,6 +28,10 @@ class SamsungFrameRuntimeData:
     time_unsubs: list[Callable[[], None]] = field(default_factory=list)
     # A set time passed while no art was on screen: change it when art returns.
     change_due: bool = False
+    # The TV has not been reached since startup: its saved sign-in is still to be checked.
+    waiting: bool = False
+    # Handshakes in a row that a TV left hanging while it was awake.
+    unanswered: int = 0
 
 
 type SamsungFrameConfigEntry = ConfigEntry[SamsungFrameRuntimeData]
