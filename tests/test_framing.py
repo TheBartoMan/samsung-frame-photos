@@ -131,7 +131,9 @@ def test_pair_sits_side_by_side_whole(tmp_path):
     picture = opened(render([left, right], FRAMED))
     assert near(picture.getpixel((1000, 1080)), (220, 20, 20))
     assert near(picture.getpixel((2840, 1080)), (20, 20, 220))
-    assert near(picture.getpixel((1920, 1080)), parse_hex("#efece4"))
+    # Averaged, as one speck of the mount's paper grain can stray from its colour.
+    mount = picture.crop((1900, 1060, 1940, 1100)).resize((1, 1), Image.Resampling.BOX)
+    assert near(mount.getpixel((0, 0)), parse_hex("#efece4"))
 
 
 @pytest.mark.parametrize("extension", ["jpg", "heic"])
@@ -749,6 +751,9 @@ async def test_the_whole_app_running_in_home_assistant(hass, folder, tv, tmp_pat
     )
     entry.add_to_hass(hass)
     er.async_get(hass).async_get_or_create("switch", DOMAIN, f"{entry.entry_id}_pair_portraits", config_entry=entry)
+    # Typing a colour or times is off by default now; whoever had them before keeps them.
+    for typed in ("mount_custom_color", "change_times"):
+        er.async_get(hass).async_get_or_create("text", DOMAIN, f"{entry.entry_id}_{typed}", config_entry=entry)
     with patch.object(SamsungFrameClient, "async_connect_and_pair", AsyncMock()):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()

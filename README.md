@@ -29,12 +29,15 @@ Put photos in `/media/frame/library` (subfolders are fine). That is all you need
 
 | Entity | What it does |
 | --- | --- |
-| Mount Colour | Eight colours, Auto, Custom, or No mount |
-| Custom Mount Colour | Your own colour, such as `#335544` |
-| Portraits Together | 1, 2 or 3 portraits on screen |
-| New Photo on Art Mode | Change the photo when Art Mode starts |
-| Slideshow Enabled / Interval | Change it every so many minutes |
-| Change Photo At | Change it at set times, such as `08:00, 18:00` |
+| Change Photo Every | Never, or a time from 1 minute to 1 day |
+| Also Change At | One set time each day, if you want it |
+| New Photo When Art Starts | Change the photo when Art Mode starts |
+| Portraits Side by Side | 1, 2 or 3 portraits on screen |
+| Border Colour | Fourteen colours, Auto, or No mount |
+
+Everything is a pick-list, switch or slider. Two text entities are off by default, for those who want more: **Own Border Colour** (such as `#335544`) and **Change Photo At** (several times, such as `08:00, 18:00`).
+
+Change Photo Every sets the older **Slideshow Enabled** and **Slideshow Interval** entities, which still work.
 
 This version builds on [Samsung Frame Art Director](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration) by janstrm, used under the MIT License.
 

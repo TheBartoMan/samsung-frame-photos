@@ -10,18 +10,26 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
     ART_MOTION_TIMER_OPTIONS,
+    CHOICE_NEVER,
+    CHOICE_NO_TIME,
+    CONF_CHANGE_TIMES,
     CONF_DUID,
     CONF_ENABLE_ART_SETTINGS,
     CONF_MATTE_COLOR,
     CONF_MATTE_ENABLED,
     CONF_MATTE_STYLE,
     CONF_MOUNT_COLOR,
+    CONF_MOUNT_CUSTOM,
     CONF_PORTRAITS_TOGETHER,
+    CONF_SLIDESHOW_ENABLED,
+    CONF_SLIDESHOW_INTERVAL,
     CONF_SLIDESHOW_SOURCE_TYPE,
     DEFAULT_ENABLE_ART_SETTINGS,
     DEFAULT_MATTE_COLOR,
     DEFAULT_MATTE_STYLE,
+    DEFAULT_SLIDESHOW_INTERVAL,
     DOMAIN,
+    INTERVAL_MINUTES,
     MATTE_COLORS,
     MATTE_STYLE_NONE,
     MATTE_STYLES,
@@ -29,9 +37,11 @@ from .const import (
     SLIDESHOW_SOURCE_FOLDER,
     SLIDESHOW_SOURCE_LIBRARY,
     SLIDESHOW_SOURCE_TAGS,
+    interval_label,
+    parse_change_times,
     portraits_together,
 )
-from .framing import DEFAULT_MOUNT, MOUNT_OPTIONS
+from .framing import DEFAULT_MOUNT, MOUNT_CUSTOM, MOUNT_OPTIONS
 from .runtime import SamsungFrameConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,6 +56,8 @@ async def async_setup_entry(
     _LOGGER.debug("Setting up select platform for entry: %s", entry.entry_id)
     client = entry.runtime_data.client
     entities = [
+        SamsungFrameIntervalSelect(entry),
+        SamsungFrameChangeTimeSelect(entry),
         SamsungFrameMountColorSelect(entry),
         SamsungFramePortraitsSelect(entry),
         SamsungFrameSlideshowSourceSelect(entry),
@@ -57,14 +69,103 @@ async def async_setup_entry(
     async_add_entities(entities, True)
 
 
+class _SamsungFrameChoice(SelectEntity):
+    """A ready-made choice kept in the entry options."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, entry: ConfigEntry, suffix: str) -> None:
+        self._entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_{suffix}"
+        device_id = entry.data.get(CONF_DUID) or entry.entry_id
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, device_id)},
+            name=entry.title,
+            manufacturer="Samsung",
+            model="The Frame",
+        )
+
+    async def async_added_to_hass(self) -> None:
+        # The same setting can also be changed elsewhere.
+        async def _updated(_hass, _entry) -> None:
+            self.async_write_ha_state()
+
+        self.async_on_remove(self._entry.add_update_listener(_updated))
+
+    def _save(self, **changes) -> None:
+        self.hass.config_entries.async_update_entry(self._entry, options={**self._entry.options, **changes})
+        self.async_write_ha_state()
+
+
+class SamsungFrameIntervalSelect(_SamsungFrameChoice):
+    """How long each photo stays; covers the slideshow switch and its minutes."""
+
+    _attr_name = "Change Photo Every"
+    _attr_icon = "mdi:timer-refresh"
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry, "photo_interval")
+
+    def _minutes(self) -> int:
+        """Return the minutes in use, or 0 when photos do not change."""
+        if not self._entry.options.get(CONF_SLIDESHOW_ENABLED, False):
+            return 0
+        return max(0, int(self._entry.options.get(CONF_SLIDESHOW_INTERVAL, DEFAULT_SLIDESHOW_INTERVAL)))
+
+    def _choices(self) -> dict[str, int]:
+        # Keep any other number of minutes that was set before.
+        minutes = sorted({*INTERVAL_MINUTES, self._minutes()} - {0})
+        return {CHOICE_NEVER: 0, **{interval_label(value): value for value in minutes}}
+
+    @property
+    def options(self) -> list[str]:
+        return list(self._choices())
+
+    @property
+    def current_option(self) -> str | None:
+        minutes = self._minutes()
+        return interval_label(minutes) if minutes else CHOICE_NEVER
+
+    async def async_select_option(self, option: str) -> None:
+        minutes = self._choices()[option]
+        if minutes:
+            self._save(**{CONF_SLIDESHOW_ENABLED: True, CONF_SLIDESHOW_INTERVAL: minutes})
+        else:
+            self._save(**{CONF_SLIDESHOW_ENABLED: False})
+
+
+class SamsungFrameChangeTimeSelect(_SamsungFrameChoice):
+    """A time of day to change the photo as well."""
+
+    _attr_name = "Also Change At"
+    _attr_icon = "mdi:clock-outline"
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry, "change_time")
+
+    @property
+    def options(self) -> list[str]:
+        times = {f"{hour:02}:{minute:02}" for hour in range(24) for minute in (0, 30)}
+        # Keep any other time, or list of times, that was set before.
+        return [CHOICE_NO_TIME, *sorted(times | ({self.current_option} - {CHOICE_NO_TIME}))]
+
+    @property
+    def current_option(self) -> str | None:
+        times = parse_change_times(self._entry.options.get(CONF_CHANGE_TIMES))
+        return ", ".join(f"{hour:02}:{minute:02}" for hour, minute in times) or CHOICE_NO_TIME
+
+    async def async_select_option(self, option: str) -> None:
+        self._save(**{CONF_CHANGE_TIMES: "" if option == CHOICE_NO_TIME else option})
+
+
 class SamsungFrameMountColorSelect(SelectEntity):
     """Choose the colour of the mount drawn around each photo."""
 
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_name = "Mount Colour"
+    _attr_name = "Border Colour"
     _attr_icon = "mdi:palette-swatch"
-    _attr_options = MOUNT_OPTIONS
 
     def __init__(self, entry: ConfigEntry) -> None:
         self._entry = entry
@@ -85,6 +186,12 @@ class SamsungFrameMountColorSelect(SelectEntity):
         self.async_on_remove(self._entry.add_update_listener(_updated))
 
     @property
+    def options(self) -> list[str]:
+        """Offer Custom only once there is a custom colour to use."""
+        custom = self._entry.options.get(CONF_MOUNT_CUSTOM) or self.current_option == MOUNT_CUSTOM
+        return [option for option in MOUNT_OPTIONS if custom or option != MOUNT_CUSTOM]
+
+    @property
     def current_option(self) -> str | None:
         option = self._entry.options.get(CONF_MOUNT_COLOR, DEFAULT_MOUNT)
         return option if option in MOUNT_OPTIONS else DEFAULT_MOUNT
@@ -101,7 +208,7 @@ class SamsungFramePortraitsSelect(SelectEntity):
 
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_name = "Portraits Together"
+    _attr_name = "Portraits Side by Side"
     _attr_icon = "mdi:view-column"
     _attr_options = PORTRAITS_TOGETHER_OPTIONS
 

@@ -33,7 +33,7 @@ async def async_setup_entry(
     entities = [
         SamsungFrameSlideshowSwitch(entry),
         SamsungFrameOptionSwitch(
-            entry, CONF_NEW_PHOTO_ON_ART_MODE, "New Photo on Art Mode", "mdi:image-refresh", DEFAULT_NEW_PHOTO_ON_ART_MODE
+            entry, CONF_NEW_PHOTO_ON_ART_MODE, "New Photo When Art Starts", "mdi:image-refresh", DEFAULT_NEW_PHOTO_ON_ART_MODE
         ),
         SamsungFrameFavoritesSwitch(entry),
     ]

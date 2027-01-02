@@ -105,6 +105,10 @@ DEFAULT_NEW_PHOTO_ON_ART_MODE = True
 CONF_CHANGE_TIMES = "change_times"
 # One or more 24-hour times separated by commas, or blank for none.
 CHANGE_TIMES_PATTERN = r"^\s*((([01]?\d|2[0-3]):[0-5]\d)(\s*,\s*([01]?\d|2[0-3]):[0-5]\d)*)?\s*$"
+# Ready-made choices, so nobody has to type a number or a time.
+CHOICE_NEVER = "Never"
+CHOICE_NO_TIME = "No set time"
+INTERVAL_MINUTES = (1, 3, 5, 10, 15, 30, 60, 120, 240, 480, 720, 1440)
 # Art Mode can flicker on while a TV is being switched on or off.
 ART_MODE_SETTLE_SECONDS = 10
 
@@ -164,6 +168,14 @@ def parse_change_times(value: str | None) -> list[tuple[int, int]]:
         return []
     found = (part.strip().split(":") for part in value.split(",") if part.strip())
     return sorted({(int(hour), int(minute)) for hour, minute in found})
+
+
+def interval_label(minutes: int) -> str:
+    """Return minutes as people say them, such as "2 hours"."""
+    if minutes == 1440:
+        return "1 day"
+    count, unit = (minutes // 60, "hour") if minutes % 60 == 0 else (minutes, "minute")
+    return f"{count} {unit}{'' if count == 1 else 's'}"
 
 
 def portraits_together(options) -> str:

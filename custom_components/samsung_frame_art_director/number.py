@@ -1,7 +1,7 @@
 """Number platform for Samsung Frame Art Director."""
 import logging
 
-from homeassistant.components.number import NumberEntity
+from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
@@ -161,6 +161,7 @@ class SamsungFrameBrightness(_SamsungFrameArtSetting):
     _attr_icon = "mdi:brightness-6"
     _attr_native_min_value = 0
     _attr_native_max_value = 10
+    _attr_mode = NumberMode.SLIDER
 
     def __init__(self, entry: ConfigEntry, client) -> None:
         super().__init__(entry, client, "art_brightness")
@@ -183,6 +184,7 @@ class SamsungFrameColorTemperature(_SamsungFrameArtSetting):
     _attr_icon = "mdi:thermometer"
     _attr_native_min_value = -5
     _attr_native_max_value = 5
+    _attr_mode = NumberMode.SLIDER
 
     def __init__(self, entry: ConfigEntry, client) -> None:
         super().__init__(entry, client, "art_color_temp")
@@ -206,6 +208,7 @@ class SamsungFrameMotionSensitivity(_SamsungFrameArtSetting):
     _attr_icon = "mdi:motion-sensor"
     _attr_native_min_value = 1
     _attr_native_max_value = 3
+    _attr_mode = NumberMode.SLIDER
 
     def __init__(self, entry: ConfigEntry, client) -> None:
         super().__init__(entry, client, "motion_sensitivity")

@@ -43,6 +43,12 @@ MOUNT_COLORS: dict[str, str] = {
     "Black": "#161616",
     "Navy": "#1f2d44",
     "Sage": "#a9b5a0",
+    "Forest green": "#2f4236",
+    "Dusty blue": "#9fb1c1",
+    "Blush": "#e6cfc7",
+    "Terracotta": "#b5694a",
+    "Burgundy": "#5a2430",
+    "Taupe": "#8f8377",
 }
 MOUNT_OPTIONS = [*MOUNT_COLORS, MOUNT_AUTO, MOUNT_CUSTOM, MOUNT_NONE]
 

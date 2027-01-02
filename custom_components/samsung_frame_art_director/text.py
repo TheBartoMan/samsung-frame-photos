@@ -80,7 +80,8 @@ class SamsungFrameCustomMountText(TextEntity):
 
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_name = "Custom Mount Colour"
+    _attr_name = "Own Border Colour"
+    _attr_entity_registry_enabled_default = False  # the pick-list suits most people
     _attr_icon = "mdi:eyedropper"
     _attr_native_max = 7
     _attr_pattern = r"^(#?[0-9a-fA-F]{6})?$"
@@ -115,6 +116,7 @@ class SamsungFrameChangeTimesText(TextEntity):
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
     _attr_name = "Change Photo At"
+    _attr_entity_registry_enabled_default = False  # the pick-list suits most people
     _attr_icon = "mdi:clock-outline"
     _attr_native_max = 255
     _attr_pattern = CHANGE_TIMES_PATTERN

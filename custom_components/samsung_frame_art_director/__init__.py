@@ -901,7 +901,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
         new_data = {**entry.data, "token": client.token}
         hass.config_entries.async_update_entry(entry, data=new_data)
 
-    # The Pair Portraits switch became the Portraits Together setting.
+    # The Pair Portraits switch became the Portraits Side by Side setting.
     registry = er.async_get(hass)
     if old := registry.async_get_entity_id("switch", DOMAIN, f"{entry.entry_id}_pair_portraits"):
         registry.async_remove(old)
