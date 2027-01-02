@@ -43,6 +43,8 @@ from custom_components.samsung_frame_art_director.framing import (
     FramingError,
     Photo,
     crop_to,
+    match_photos,
+    measure_look,
     parse_hex,
     render,
     row_widths,
@@ -429,13 +431,98 @@ def test_detector_process(tmp_path):
             faces.find_people([str(tmp_path / "a.jpg")])
 
 
-def test_pairs_saved_by_the_first_version_are_kept(folder, settled):
-    for name in "abcd":
-        photo(str(folder / f"{name}.jpg"))
+def test_groups_saved_by_earlier_versions_are_matched_afresh_once(folder, settled):
+    """Older versions paired by date alone."""
+    for name, color in zip("abcd", ((20, 20, 30), (240, 200, 90), (245, 205, 95), (25, 20, 25)), strict=True):
+        photo(str(folder / f"{name}.jpg"), color=color)
     saved = folder.parent / "s.json"
-    saved.write_text('{"pairs": [["a.jpg", "d.jpg"]], "shown": ["a.jpg|d.jpg"], "last": "a.jpg|d.jpg"}')
+    saved.write_text('{"pairs": [["a.jpg", "b.jpg"]], "shown": ["a.jpg|b.jpg"], "last": "a.jpg|b.jpg"}')
     show = finder(folder, people_from({}))
     assert {item.key for item in show.plan(FRAMED)} == {"a.jpg|d.jpg", "b.jpg|c.jpg"}
+
+
+# -- matching by look ------------------------------------------------------
+def test_look_follows_what_is_seen():
+    def look(color):
+        return measure_look(Image.new("RGB", (30, 40), color))
+
+    assert look((0, 0, 0))[0] == 0 and look((255, 255, 255))[0] == 100
+    assert look((128, 128, 128))[1] < 1 < 50 < look((220, 30, 30))[1]
+    assert look((200, 160, 90))[3] > 0 > look((90, 120, 200))[3]
+
+
+DARK, BRIGHT, BLUE = (35, 28, 22), (250, 215, 120), (120, 160, 215)
+
+
+def near_color(color, step):
+    return tuple(min(255, value + step) for value in color)
+
+
+@pytest.mark.parametrize("extension", ["jpg", "heic"])
+def test_bright_goes_with_bright_and_dark_with_dark(folder, settled, extension):
+    from pillow_heif import register_heif_opener
+
+    register_heif_opener()
+    # Taken in turn, so pairing by date would mix them.
+    for index in range(9):
+        name, color = (("dark", DARK), ("bright", BRIGHT), ("blue", BLUE))[index % 3]
+        photo(
+            str(folder / f"{name}{index}.{extension}"), color=near_color(color, index), taken=f"2026:01:{index + 1:02} 10:00:00"
+        )
+    items = arranged(framer(folder), THREES)
+    assert len(items) == 3
+    for item in items:
+        assert len({p.rel.rstrip(f"0123456789.{extension}") for p in item.photos}) == 1, item.key
+
+
+def test_landscape_takes_the_portrait_that_suits_it(folder, settled):
+    photo(str(folder / "wide.jpg"), (400, 300), color=near_color(DARK, 4))
+    for name, color in (("p1", BRIGHT), ("p2", near_color(BRIGHT, 3)), ("p3", near_color(BRIGHT, 5)), ("p4", DARK)):
+        photo(str(folder / f"{name}.jpg"), color=color)
+    items = arranged(framer(folder), THREES)
+    assert {item.key for item in items} == {"wide.jpg|p4.jpg", "p1.jpg|p2.jpg|p3.jpg"}
+
+
+def test_new_photos_bring_better_matches_at_the_next_round_only(folder, settled):
+    for name, color in (("a", DARK), ("b", BRIGHT), ("c", BLUE)):
+        photo(str(folder / f"{name}.jpg"), color=color)
+    show = framer(folder)
+    assert [len(item.photos) for item in arranged(show, THREES)] == [3]
+    for step in (1, 2):
+        for name, color in (("a", DARK), ("b", BRIGHT), ("c", BLUE)):
+            photo(str(folder / f"{name}{step}.jpg"), color=near_color(color, step))
+    mixed = {item.key for item in arranged(show, THREES)}
+    assert "a.jpg|b.jpg|c.jpg" in mixed
+    seen = []
+    for _ in range(len(mixed)):
+        item = show.next_item(THREES)
+        seen += [p.rel for p in item.photos]
+        show.mark_shown(item, THREES)
+    assert len(seen) == len(set(seen)) == 9  # the round is finished with the groups it began with
+    first = show.next_item(THREES)
+    after = {item.key for item in show.plan(THREES)}
+    assert after == {"a.jpg|a1.jpg|a2.jpg", "b.jpg|b1.jpg|b2.jpg", "c.jpg|c1.jpg|c2.jpg"}
+    assert first.key in after
+    show.mark_shown(first, THREES)
+    assert {item.key for item in framer(folder).plan(THREES)} == after  # kept over a restart
+
+
+def test_matching_loses_nobody_and_cuts_nobody_out():
+    pick = random.Random(3)
+    for count in (2, 3, 10, 40):
+        for size in (2, 3):
+            photos = [
+                Photo(
+                    f"{index:03}.jpg", "", 1, 1, 0, True, pick.random(), pick.choice((0.56, 0.75)),
+                    pick.choice((None, (0.1, 0.1, 0.9, 0.8), (0.02, 0.0, 0.98, 1.0))),
+                    pick.choice((None, (pick.uniform(5, 95), pick.uniform(0, 50), pick.uniform(-20, 20), pick.uniform(-20, 20)))),
+                )
+                for index in range(count)
+            ]
+            groups, loose = match_photos(photos, size)
+            assert sorted([p.rel for group in groups for p in group] + [p.rel for p in loose]) == [p.rel for p in photos]
+            for group in groups:
+                assert row_widths([p.shape for p in group], [p.people for p in group]) is not None
 
 
 # -- order -----------------------------------------------------------------

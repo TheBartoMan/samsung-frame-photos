@@ -14,6 +14,7 @@ import io
 import itertools
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -74,6 +75,9 @@ EVERYTHING = (0.0, 0.0, 1.0, 1.0)
 WHOLE_FOLDER = "whole"
 # Photos searched for people in one go, so a showing never waits long.
 SEARCH_BATCH = 8
+# Photos weighed up against each other when matching, which keeps big folders quick.
+MATCH_WINDOW = 600
+MATCH_TRIES = 40000
 BEVEL = 16
 
 _HEX = re.compile(r"#?([0-9a-fA-F]{6})")
@@ -129,6 +133,8 @@ class Photo:
     shape: float = 0.75
     # The area holding everyone, as fractions: left, top, right, bottom.
     people: tuple[float, float, float, float] | None = None
+    # How it looks overall: lightness, strength of colour, green-red, blue-yellow.
+    look: tuple[float, float, float, float] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,16 +395,109 @@ def _fits(photos: Iterable[Photo]) -> bool:
     return row_widths([photo.shape for photo in photos], [photo.people for photo in photos]) is not None
 
 
+def measure_look(image) -> tuple[float, float, float, float]:
+    """Sum up a photo's brightness and colour, in CIELAB so distances match what is seen."""
+    small = image.convert("RGB").resize((24, 24), resample=4).tobytes()  # 4: average each area
+    totals = [0.0] * 4
+
+    def curve(value: float) -> float:
+        return value ** (1 / 3) if value > 0.008856 else 7.787 * value + 16 / 116
+
+    for index in range(0, len(small), 3):
+        red, green, blue = (
+            value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+            for value in (byte / 255 for byte in small[index : index + 3])
+        )
+        x = curve((0.4124 * red + 0.3576 * green + 0.1805 * blue) / 0.9505)
+        y = curve(0.2126 * red + 0.7152 * green + 0.0722 * blue)
+        z = curve((0.0193 * red + 0.1192 * green + 0.9505 * blue) / 1.089)
+        tone = 500 * (x - y), 200 * (y - z)
+        for slot, value in enumerate((116 * y - 16, math.hypot(*tone), *tone)):
+            totals[slot] += value
+    return tuple(round(total / (len(small) // 3), 1) for total in totals)
+
+
+def look_distance(one: Photo, other: Photo) -> float:
+    """Say how differently two photos look: under 15 is close, over 40 a clash."""
+    if one.look is None or other.look is None:
+        return 0.0
+    light, strength, red, yellow = (a - b for a, b in zip(one.look, other.look, strict=True))
+    return math.sqrt(light**2 + strength**2 + 2 * (red**2 + yellow**2))
+
+
+def _clash(photos: Iterable[Photo]) -> float:
+    """Return how far apart the two least alike photos of a group are."""
+    return max((look_distance(*pair) for pair in itertools.combinations(photos, 2)), default=0.0)
+
+
 def _company(
-    photo: Photo, others: list[Photo], count: int, *, by_date: bool = True
+    photo: Photo, others: Iterable[Photo], count: int, extra: Callable[[Photo], float] = lambda _photo: 0.0
 ) -> tuple[Photo, ...] | None:
-    """Find ``count`` photos to share the screen, the nearest in date first."""
-    if by_date:
-        others = heapq.nsmallest(NEAREST, others, key=lambda other: (abs(other.taken - photo.taken), other.rel))
-    for chosen in itertools.combinations(others[:NEAREST], count):
-        if _fits((photo, *chosen)):
-            return (photo, *chosen)
-    return None
+    """Find the ``count`` photos that go best with this one, and fit beside it.
+
+    Between equally good matches the nearest in date wins. ``extra`` makes a
+    photo less welcome, such as one that is already used elsewhere.
+    """
+
+    def rank(other: Photo):
+        return look_distance(photo, other) + extra(other), abs(other.taken - photo.taken), other.rel
+
+    near = heapq.nsmallest(NEAREST, others, key=rank)
+    choices = sorted(
+        itertools.combinations(near, count),
+        key=lambda chosen: _clash((photo, *chosen)) + sum(extra(other) for other in chosen),
+    )
+    return next(((photo, *chosen) for chosen in choices if _fits((photo, *chosen))), None)
+
+
+def match_photos(photos: list[Photo], size: int) -> tuple[list[tuple[Photo, ...]], list[Photo]]:
+    """Group photos that look alike, and return any left over.
+
+    Starts from the darkest, then swaps photos between groups for as long as
+    that makes the worst-matched of them better.
+    """
+
+    def order(photo: Photo):
+        return photo.look[0] if photo.look else 0.0, photo.taken, photo.rel
+
+    waiting = sorted(photos, key=order)
+    groups: list[list[Photo]] = []
+    loose: list[Photo] = []
+    while waiting:
+        first = waiting.pop(0)
+        if group := _company(first, waiting[:MATCH_WINDOW], size - 1):
+            groups.append(list(group))
+            chosen = {photo.rel for photo in group}
+            waiting = [photo for photo in waiting if photo.rel not in chosen]
+        else:
+            loose.append(first)
+
+    # Every place a photo can be in; those left over can be swapped in too.
+    places = [(group, index) for group in groups for index in range(size)]
+    places += [(loose, index) for index in range(len(loose))]
+    pairs = len(places) * (len(places) - 1) // 2
+    chance = random.Random(0)
+    tries = 0
+    improved = True
+    while improved and tries < MATCH_TRIES:
+        improved = False
+        round_of = (
+            itertools.combinations(places, 2)
+            if pairs <= MATCH_TRIES
+            else (chance.sample(places, 2) for _ in range(MATCH_TRIES))
+        )
+        for (one, i), (two, j) in round_of:
+            tries += 1
+            if one is two or (one[i].look is None and two[j].look is None):
+                continue
+            touched = [group for group in (one, two) if group is not loose]
+            before = sum(_clash(group) ** 2 for group in touched)
+            one[i], two[j] = two[j], one[i]
+            if sum(_clash(group) ** 2 for group in touched) < before - 1e-6 and all(_fits(group) for group in touched):
+                improved = True
+            else:
+                one[i], two[j] = two[j], one[i]
+    return [tuple(sorted(group, key=lambda photo: (photo.taken, photo.rel))) for group in groups], loose
 
 
 class FolderFramer:
@@ -423,7 +522,7 @@ class FolderFramer:
 
     # -- saved state -------------------------------------------------------
     def _read_state(self) -> dict[str, Any]:
-        empty: dict[str, Any] = {"groups": {}, "people": {}, "shown": [], "last": None}
+        empty: dict[str, Any] = {"groups": {}, "people": {}, "looks": {}, "matched": {}, "shown": [], "last": None}
         try:
             with open(self._state_path, encoding="utf-8") as handle:
                 saved = json.load(handle)
@@ -431,6 +530,8 @@ class FolderFramer:
             return {
                 "groups": {str(kind): [[str(rel) for rel in group] for group in found] for kind, found in groups.items()},
                 "people": dict(saved.get("people", {})),
+                "looks": dict(saved.get("looks", {})),
+                "matched": dict(saved.get("matched", {})),
                 "shown": [str(key) for key in saved["shown"]],
                 "last": saved.get("last"),
             }
@@ -495,8 +596,8 @@ class FolderFramer:
             return None, modified, 1.0
 
     # -- planning ----------------------------------------------------------
-    def plan(self, settings: FrameSettings) -> list[Item]:
-        """Return every picture to show. Existing groups always stay together."""
+    def plan(self, settings: FrameSettings, new_round: bool = False) -> list[Item]:
+        """Return every picture to show. Groups stay together for at least one round."""
         with self._lock:
             photos = self.scan()
             if not photos:
@@ -505,10 +606,10 @@ class FolderFramer:
             if not settings.framed or settings.together < 2:
                 return [Item((photo,)) for photo in photos]
             before = json.dumps(self._state, sort_keys=True)
-            photos = self._with_people(photos)
+            photos = self._with_looks(self._with_people(photos))
             ready = [photo for photo in photos if photo.rel in self._state["people"] or not self._find_people]
             settled = time.time() - max(photo.changed for photo in photos) >= SETTLE_SECONDS
-            items = self._arrange(ready, settings.together, settled and not self.pending)
+            items = self._arrange(ready, settings.together, settled and not self.pending, new_round)
             if json.dumps(self._state, sort_keys=True) != before:
                 self._write_state()
             # New photos wait while they are prepared, unless there is nothing else.
@@ -523,23 +624,22 @@ class FolderFramer:
                 groups.append(tuple(by_rel.pop(rel) for rel in saved))
         return groups, list(by_rel.values())
 
-    def _arrange(self, photos: list[Photo], size: int, final: bool) -> list[Item]:
-        """Group photos so that nothing sits alone if it can share."""
+    def _arrange(self, photos: list[Photo], size: int, final: bool, new_round: bool = False) -> list[Item]:
+        """Group photos that look well together; nothing sits alone if it can share."""
         portraits = [photo for photo in photos if photo.portrait]
         others = [photo for photo in photos if not photo.portrait]
+        matched = self._state["matched"].get(str(size))
+        if final and (matched is None or (new_round and matched != self._contents(photos))):
+            # The first time, or a new round after the folder changed: match them all afresh.
+            self._state["groups"][str(size)] = []
+            self._state["matched"][str(size)] = self._contents(photos)
         groups, loose = self._kept(str(size), size, portraits)
         groups = [group for group in groups if _fits(group)]
         used = {photo.rel for group in groups for photo in group}
         loose = sorted((p for p in portraits if p.rel not in used), key=lambda photo: (photo.taken, photo.rel))
         if final:
-            waiting, loose = loose, []
-            while waiting:
-                first = waiting.pop(0)
-                if group := _company(first, waiting, size - 1):
-                    groups.append(group)
-                    waiting = [photo for photo in waiting if photo not in group]
-                else:
-                    loose.append(first)
+            added, loose = match_photos(loose, size)
+            groups += added
         self._state["groups"][str(size)] = [[photo.rel for photo in group] for group in groups]
         items = [Item(group) for group in groups]
         if not final and groups:
@@ -549,11 +649,9 @@ class FolderFramer:
         turns = dict.fromkeys((photo.rel for photo in portraits), 0)
 
         def borrow(photo: Photo, count: int) -> tuple[Photo, ...] | None:
-            pool = [other for other in portraits if other.rel != photo.rel]
-            fewest = heapq.nsmallest(
-                NEAREST, pool, key=lambda other: (turns[other.rel], abs(other.taken - photo.taken), other.rel)
-            )
-            return _company(photo, fewest, count, by_date=False)
+            pool = (other for other in portraits if other.rel != photo.rel)
+            # Share the extra showings out, unless another photo matches far better.
+            return _company(photo, pool, count, lambda other: 20.0 * turns[other.rel])
 
         for photo in others:
             group = None
@@ -580,6 +678,28 @@ class FolderFramer:
                 turns[other.rel] += 1
             items.append(Item(group))
         return items
+
+    @staticmethod
+    def _contents(photos: list[Photo]) -> str:
+        """Sum up which photos there are, to notice when that changes."""
+        return hashlib.sha256(json.dumps([[p.rel, p.size, p.mtime_ns] for p in photos]).encode()).hexdigest()[:16]
+
+    def _with_looks(self, photos: list[Photo]) -> list[Photo]:
+        """Add how bright and colourful each photo is, a few new ones each time."""
+        known = self._state["looks"]
+        sizes = {photo.rel: [photo.size, photo.mtime_ns] for photo in photos}
+        for rel in [rel for rel, value in known.items() if value[:2] != sizes.get(rel)]:
+            del known[rel]
+        missing = [photo for photo in photos if photo.rel not in known]
+        for photo in missing[:SEARCH_BATCH]:
+            try:
+                look = list(measure_look(load_photo(photo.path)))
+            except Exception as err:  # noqa: BLE001 - it can still be shown, just not matched
+                _LOGGER.debug("No colours from %s: %s", photo.rel, err)
+                look = None
+            known[photo.rel] = [photo.size, photo.mtime_ns, look]
+        self.pending = max(self.pending, len(missing) - SEARCH_BATCH)
+        return [replace(p, look=tuple(known[p.rel][2])) if p.rel in known and known[p.rel][2] else p for p in photos]
 
     def _with_people(self, photos: list[Photo]) -> list[Photo]:
         """Add where the people are, searching a few new photos each time."""
@@ -620,7 +740,13 @@ class FolderFramer:
             waiting = [item for item in items if item.key not in shown]
             if not waiting:
                 self._state["shown"] = []
-                waiting = [item for item in items if item.key != self._state["last"]] or items
+                items = self.plan(settings, new_round=True) or items
+                last = set((self._state["last"] or "").split("|"))
+                waiting = (
+                    [item for item in items if last.isdisjoint(photo.rel for photo in item.photos)]
+                    or [item for item in items if item.key != self._state["last"]]
+                    or items
+                )
             return random.choice(waiting)
 
     def last_item(self, settings: FrameSettings) -> Item | None:

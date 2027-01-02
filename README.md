@@ -22,7 +22,8 @@ Put photos in `/media/frame/library` (subfolders are fine). That is all you need
 
 - Three portraits share the screen with one even border. Only their sides are trimmed, and the trim moves to keep faces in.
 - Photos whose people are too spread out, or that are in a folder called `whole`, are never trimmed and are shown in pairs.
-- Landscapes are shown singly and whole.
+- Photos that share the screen are chosen to suit each other in brightness and colour, so a dark scene is not put beside a bright one if there is a better match. When photos are added or removed, they are all matched again at the next round.
+- Landscapes share with a portrait that suits them, or are shown whole if they are very wide.
 - Faces are found on your own system. No photos are sent anywhere.
 - JPEG, PNG, WebP and iPhone HEIC photos are supported and turned the right way up. Originals are only read.
 - Every photo is shown before any repeats. Deleted or replaced photos are removed from the TV.
