@@ -163,6 +163,7 @@ class FolderShow:
                     return False
                 await asyncio.to_thread(framer.mark_shown, item, self.settings)
                 return True
+            _LOGGER.warning("None of the last %s pictures could be drawn, so the photo stays as it is", MAX_ATTEMPTS)
             return False
 
     async def async_refresh_current(self) -> bool:

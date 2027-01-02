@@ -57,6 +57,8 @@ BORDER = 150
 ROW_HEIGHT = SCREEN[1] - 2 * BORDER
 # Never keep less than this much of a photo's width or height.
 MIN_KEEP = 0.6
+# Share of a photo that rounding may shave off the space kept for people.
+CROP_SLACK = 0.005
 # Photos at least this wide fill the screen well enough alone.
 WIDE_RATIO = 1.6
 # How many photos to consider, nearest in date first, when choosing company.
@@ -240,7 +242,8 @@ def crop_to(
     left, top = (width - crop_width) / 2, (height - crop_height) / 2
     if people:
         x0, y0, x1, y1 = people[0] * width, people[1] * height, people[2] * width, people[3] * height
-        if x1 - x0 > crop_width or y1 - y0 > crop_height:
+        # Sizes are rounded to whole pixels on screen, so allow for a sliver.
+        if x1 - x0 > crop_width + width * CROP_SLACK or y1 - y0 > crop_height + height * CROP_SLACK:
             return None
         left = min(max(left, x1 - crop_width), x0)
         top = min(max(top, y1 - crop_height), y0)
@@ -306,11 +309,12 @@ def _draw_mount(images: list[Any], settings: FrameSettings, people: list[Any]):
     gaps = BORDER * (len(images) - 1)
     widths = row_widths(shapes, people) if len(images) > 1 else None
     photo_height = ROW_HEIGHT
-    if widths:
-        images = [
-            image.crop(tuple(round(e) for e in crop_to(image.width, image.height, photo_width / ROW_HEIGHT, box)))
-            for image, photo_width, box in zip(images, widths, people, strict=True)
-        ]
+    crops = [
+        crop_to(image.width, image.height, photo_width / ROW_HEIGHT, box)
+        for image, photo_width, box in zip(images, widths or [], people if widths else [], strict=bool(widths))
+    ]
+    if crops and all(crops):
+        images = [image.crop(tuple(round(edge) for edge in crop)) for image, crop in zip(images, crops, strict=True)]
     else:
         # Nothing may be trimmed: show everything whole, as large as it will go.
         photo_height = round(min(ROW_HEIGHT, (width - 2 * BORDER - gaps) / sum(shapes)))

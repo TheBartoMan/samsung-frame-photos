@@ -2,6 +2,7 @@
 
 import io
 import os
+import random
 import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -779,3 +780,38 @@ async def test_the_whole_app_running_in_home_assistant(hass, folder, tv, tmp_pat
         await hass.services.async_call("text", "set_value", {"entity_id": ids["change_times"], "value": "8 o'clock"}, blocking=True)
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert sorted(os.listdir(folder)) == ["0.jpg", "1.jpg", "2.jpg"]  # originals untouched, nothing added
+
+
+def test_every_planned_row_can_be_drawn():
+    """Rounding to whole pixels must never stop a row that was planned around people."""
+    pick = random.Random(7)
+    planned = 0
+    for _ in range(20000):
+        count = pick.choice((2, 3))
+        sizes = [(pick.choice((1512, 2268, 3024, 1170, 1536)), pick.choice((2016, 4032, 2532, 2048))) for _ in range(count)]
+        people = []
+        for _ in range(count):
+            left, top = pick.uniform(0, 0.5), pick.uniform(0, 0.5)
+            box = (left, top, pick.uniform(left + 0.1, 1), pick.uniform(top + 0.1, 1))
+            people.append(pick.choice((None, box, box, box)))
+        widths = row_widths([width / height for width, height in sizes], people)
+        if widths is None:
+            continue
+        planned += 1
+        for (width, height), photo_width, box in zip(sizes, widths, people, strict=True):
+            crop = crop_to(width, height, photo_width / ROW_HEIGHT, box)
+            assert crop is not None, (sizes, people)
+            assert crop[0] >= 0 and crop[2] <= width + 1e-6 and crop[1] >= 0 and crop[3] <= height + 1e-6
+            if box:  # at most a sliver of the space around people is lost
+                assert crop[0] <= box[0] * width + 1e-6 and crop[2] >= box[2] * width - width * 0.005 - 1e-6
+    assert planned > 2000
+
+
+def test_a_photo_that_needs_all_its_width_is_still_drawn(tmp_path):
+    """The fault seen on a real TV: three portraits, one filled edge to edge by people."""
+    paths = []
+    for name in ("a", "b", "c"):
+        Image.new("RGB", (1512, 2016), "#557799").save(tmp_path / f"{name}.jpg")
+        paths.append(str(tmp_path / f"{name}.jpg"))
+    for share in (0.7001, 0.7333, 0.77777, 0.8123):
+        assert render(paths, FrameSettings(together=3), [(0.0, 0.3, share, 0.6), None, None])
