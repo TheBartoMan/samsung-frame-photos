@@ -1,6 +1,7 @@
 """The framed photo folder: drawing, pairing, order, changes and tidying."""
 
 import io
+import itertools
 import os
 import random
 import time
@@ -18,6 +19,7 @@ from custom_components.samsung_frame_art_director import (
     _reload_change_times,
     _watch_art_mode,
     async_update_options,
+    framing,
 )
 from custom_components.samsung_frame_art_director.api import SamsungFrameClient
 from custom_components.samsung_frame_art_director.compat import create_entry_coordinator
@@ -48,6 +50,7 @@ from custom_components.samsung_frame_art_director.framing import (
     parse_hex,
     render,
     row_widths,
+    with_events,
 )
 from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
 
@@ -67,6 +70,13 @@ def photo(path, size=(300, 400), color=(200, 60, 40), *, taken=None, orientation
     image.save(path, exif=exif, **save)
     if old:
         os.utime(path, (time.time() - 9999,) * 2)
+
+
+@pytest.fixture(autouse=True)
+def search_eight_at_once():
+    """Most tests are about what is found, not how few photos are searched at a time."""
+    with patch("custom_components.samsung_frame_art_director.framing.PEOPLE_BATCH", 8):
+        yield
 
 
 @pytest.fixture
@@ -259,13 +269,23 @@ def test_every_shared_layout_has_one_even_border(tmp_path, sizes):
 
 
 def test_a_group_that_needs_width_gets_it(tmp_path):
-    wide = (0.02, 0.2, 0.98, 0.5)
+    wide = (0.1, 0.2, 0.9, 0.5)
     widths = row_widths([0.75] * 3, [None, wide, None])
     assert sum(widths) == 3840 - 4 * BORDER
-    assert widths[1] >= 0.96 * 0.75 * ROW_HEIGHT - 1 and widths[0] == pytest.approx(widths[2], abs=1)
+    assert widths[1] >= 0.8 * 0.75 * ROW_HEIGHT - 1 and widths[0] == pytest.approx(widths[2], abs=1)
     assert row_widths([0.75] * 3, [wide, wide, None]) is None
     assert row_widths([0.75] * 2, [(0.1, 0.0, 0.9, 1.0), None]) is None  # head to toe: no height to lose
     assert row_widths([0.75] * 3, [None] * 3) == [1080] * 3
+
+
+def test_sides_lose_a_quarter_at_most():
+    """Somebody the search missed is then still likely to be in the picture."""
+    everyone = (0.0, 0.3, 1.0, 1.0)
+    assert row_widths([0.75] * 3, [everyone, None, None]) is None
+    for shapes in itertools.product((0.5625, 0.667, 0.75, 1.333, 1.5), repeat=2):
+        for people in itertools.product((None, (0.4, 0.2, 0.6, 0.4)), repeat=2):
+            if widths := row_widths(list(shapes), list(people)):
+                assert all(w >= 0.75 * shape * ROW_HEIGHT - 1 for w, shape in zip(widths, shapes, strict=True))
 
 
 def test_crop_never_zooms_and_moves_only_as_far_as_needed():
@@ -349,10 +369,12 @@ def test_whole_folder_is_never_trimmed(folder, settled):
     photo(str(folder / "Whole" / "w.jpg"))
     for index in range(2):
         photo(str(folder / f"{index}.jpg"))
-    (item,) = finder(folder, people_from({})).plan(THREES)
+    item = next(i for i in finder(folder, people_from({})).plan(THREES) if "Whole/w.jpg" in i.key)
+    assert len(item.photos) == 2  # with a third there would not be room for all of it
     widths = row_widths([p.shape for p in item.photos], [p.people for p in item.photos])
-    kept = {p.rel: width / (p.shape * ROW_HEIGHT) for p, width in zip(item.photos, widths, strict=True)}
-    assert kept["Whole/w.jpg"] == pytest.approx(1, abs=0.001) and kept["0.jpg"] < 0.7
+    if widths:
+        kept = {p.rel: width / (p.shape * ROW_HEIGHT) for p, width in zip(item.photos, widths, strict=True)}
+        assert kept["Whole/w.jpg"] >= 0.999
 
 
 def test_people_are_looked_for_once_and_in_small_batches(folder, settled):
@@ -420,8 +442,8 @@ def test_detector_process(tmp_path):
     worker.write_text(
         "import json,sys\n"
         "while line := sys.stdin.buffer.readline():\n"
-        "    size = json.loads(line); sys.stdin.buffer.read(size['width'] * size['height'])\n"
-        "    print(json.dumps([[30, 40, 60, 80]]))\n"
+        "    size = json.loads(line); sys.stdin.buffer.read(size['width'] * size['height'] * size['channels'])\n"
+        "    print(json.dumps([[30, 40, 60, 80]] if size['channels'] == 1 else []))\n"
     )
     with patch.object(faces, "__file__", str(tmp_path / "faces.py")):
         found = faces.find_people([str(tmp_path / "bad.jpg"), str(tmp_path / "a.jpg")])
@@ -907,3 +929,72 @@ def test_a_photo_that_needs_all_its_width_is_still_drawn(tmp_path):
         paths.append(str(tmp_path / f"{name}.jpg"))
     for share in (0.7001, 0.7333, 0.77777, 0.8123):
         assert render(paths, FrameSettings(together=3), [(0.0, 0.3, share, 0.6), None, None])
+
+
+# -- events ----------------------------------------------------------------
+DAY = 86400
+BEACH, TOWN = (37.0, -8.0), (52.5, 13.4)
+
+
+def shot(name, day, place=None, look=(50, 10, 0, 0)):
+    return Photo(f"{name}.jpg", "", 1, 1, 0, True, day * DAY, look=look, place=place)
+
+
+def test_events_follow_on_from_each_other():
+    photos = [
+        shot("h1", 1, BEACH), shot("h2", 3), shot("h3", 6, BEACH),  # a holiday; one photo has no place
+        shot("home", 7, TOWN),  # the next day, but an ocean away
+        shot("later", 30, TOWN), shot("unknown", 40),
+    ]  # fmt: skip
+    events = {p.rel[:-4]: p.event for p in with_events(photos)}
+    assert events["h1"] == events["h2"] == events["h3"]
+    assert len({events[name] for name in ("h1", "home", "later", "unknown")}) == 4
+
+
+def test_an_event_stays_together_and_is_matched_by_colour_within():
+    dark, bright = (20, 10, 0, 0), (80, 30, 5, 20)
+    photos = [
+        shot(f"{event}{index}", start + index / 10, place, dark if index < 3 else bright)
+        for event, start, place in (("holiday", 10, BEACH), ("home", 60, TOWN))
+        for index in range(6)
+    ]
+    groups, loose = match_photos(with_events(photos), 3)
+    assert not loose
+    assert {"|".join(p.rel[:-4] for p in group) for group in groups} == {
+        "holiday0|holiday1|holiday2", "holiday3|holiday4|holiday5", "home0|home1|home2", "home3|home4|home5",
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("extension", ["jpg", "heic"])
+def test_place_is_read_from_the_photo(tmp_path, extension):
+    from pillow_heif import register_heif_opener
+
+    register_heif_opener()
+    image = Image.new("RGB", (64, 80))
+    exif = Image.Exif()
+    exif[0x8825] = {1: "N", 2: (37.0, 1.0, 12.0), 3: "W", 4: (8.0, 3.0, 0.0)}
+    image.save(tmp_path / f"a.{extension}", exif=exif)
+    image.save(tmp_path / f"b.{extension}")
+    with Image.open(tmp_path / f"a.{extension}") as placed, Image.open(tmp_path / f"b.{extension}") as without:
+        assert framing._place(placed) == (37.02, -8.05)
+        assert framing._place(without) is None
+
+
+def test_a_better_search_looks_again_and_uses_the_old_result_meanwhile(folder, settled):
+    for index in range(5):
+        photo(str(folder / f"{index}.jpg"))
+    arranged(framer(folder), THREES)
+    found = []
+    with (
+        patch("custom_components.samsung_frame_art_director.framing.PEOPLE_VERSION", 99),
+        patch("custom_components.samsung_frame_art_director.framing.PEOPLE_BATCH", 2),
+    ):
+        show = FolderFramer(
+            str(folder), str(folder.parent / "state" / "order.json"), None, lambda p: found.extend(p) or [None] * len(p)
+        )
+        items = show.plan(THREES)
+        assert show.pending == 3 and len(found) == 2
+        assert items and all(len(item.photos) > 1 for item in items)
+        arranged(show, THREES)
+        show.plan(THREES)
+    assert len(found) == 5

@@ -108,13 +108,13 @@ class SamsungFrameIntervalSelect(_SamsungFrameChoice):
     def __init__(self, entry: ConfigEntry) -> None:
         super().__init__(entry, "photo_interval")
 
-    def _minutes(self) -> int:
+    def _minutes(self) -> float:
         """Return the minutes in use, or 0 when photos do not change."""
         if not self._entry.options.get(CONF_SLIDESHOW_ENABLED, False):
             return 0
-        return max(0, int(self._entry.options.get(CONF_SLIDESHOW_INTERVAL, DEFAULT_SLIDESHOW_INTERVAL)))
+        return max(0, self._entry.options.get(CONF_SLIDESHOW_INTERVAL, DEFAULT_SLIDESHOW_INTERVAL))
 
-    def _choices(self) -> dict[str, int]:
+    def _choices(self) -> dict[str, float]:
         # Keep any other number of minutes that was set before.
         minutes = sorted({*INTERVAL_MINUTES, self._minutes()} - {0})
         return {CHOICE_NEVER: 0, **{interval_label(value): value for value in minutes}}

@@ -32,6 +32,8 @@ class SamsungFrameRuntimeData:
     waiting: bool = False
     # Handshakes in a row that a TV left hanging while it was awake.
     unanswered: int = 0
+    # When the TV was last tidied, on the monotonic clock.
+    tidied: float | None = None
 
 
 type SamsungFrameConfigEntry = ConfigEntry[SamsungFrameRuntimeData]

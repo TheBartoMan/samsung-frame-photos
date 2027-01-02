@@ -10,9 +10,11 @@ import sys
 from .framing import load_photo
 
 FACE_REQUIREMENT = "dlib-bin==20.0.1.post1"
-# Faces down to about 2% of the picture height are found at this size.
-SEARCH_SIZE = 3000
-TIMEOUT_SECONDS = 120
+# The sizes each photo is searched at, as (longest side, colour mode): small faces
+# in grey, then close and middling ones with the network (see face_worker.py).
+SEARCHES = ((3000, "L"), (700, "RGB"), (1400, "RGB"))
+# A small computer can need half a minute or more for each photo.
+TIMEOUT_SECONDS = 600
 
 Box = tuple[float, float, float, float]
 
@@ -21,7 +23,7 @@ class FacesUnavailable(Exception):
     """The face detector cannot run on this system."""
 
 
-def keep_box(faces: list[list[int]], width: int, height: int) -> Box | None:
+def keep_box(faces: list[list[float]], width: float, height: float) -> Box | None:
     """Return the area holding every face with room for hair and shoulders."""
     if not faces:
         return None
@@ -42,22 +44,30 @@ def keep_box(faces: list[list[int]], width: int, height: int) -> Box | None:
 
 def find_people(paths: list[str]) -> list[Box | None]:
     """Return the area to keep in each photo, or None where no face is found."""
-    sizes, feed = [], []
+    readable, feed = [], []
     for path in paths:
         try:
-            image = load_photo(path).convert("L")
+            photo = load_photo(path).convert("RGB")
         except Exception:  # noqa: BLE001 - drawing reports unreadable photos
-            sizes.append(None)
+            readable.append(False)
             continue
-        image.thumbnail((SEARCH_SIZE, SEARCH_SIZE))
-        sizes.append(image.size)
-        feed.append(json.dumps({"width": image.width, "height": image.height}).encode() + b"\n" + image.tobytes())
+        readable.append(True)
+        for side, mode in SEARCHES:
+            image = photo.copy()
+            image.thumbnail((side, side))
+            image = image.convert(mode)
+            header = {"width": image.width, "height": image.height, "channels": len(mode)}
+            feed.append((header, json.dumps(header).encode() + b"\n" + image.tobytes()))
     if not feed:
         return [None] * len(paths)
     worker = os.path.join(os.path.dirname(__file__), "face_worker.py")
     try:
         done = subprocess.run(  # noqa: S603 - our own file and interpreter
-            [sys.executable, worker], input=b"".join(feed), capture_output=True, timeout=TIMEOUT_SECONDS, check=True
+            [sys.executable, worker],
+            input=b"".join(data for _, data in feed),
+            capture_output=True,
+            timeout=TIMEOUT_SECONDS,
+            check=True,
         )
         answers = [json.loads(line) for line in done.stdout.splitlines()]
     except (OSError, ValueError, subprocess.SubprocessError) as err:
@@ -65,5 +75,14 @@ def find_people(paths: list[str]) -> list[Box | None]:
         raise FacesUnavailable(detail[-1] if detail else str(err)) from err
     if len(answers) != len(feed):
         raise FacesUnavailable("the detector stopped early")
-    remaining = iter(answers)
-    return [keep_box(next(remaining), *size) if size else None for size in sizes]
+    # As fractions of the photo, so that the searches can be put together.
+    remaining = iter(
+        [
+            [x0 / size["width"], y0 / size["height"], x1 / size["width"], y1 / size["height"]]
+            for x0, y0, x1, y1 in found
+        ]
+        for found, (size, _) in zip(answers, feed, strict=True)
+    )
+    return [
+        keep_box([face for _ in SEARCHES for face in next(remaining)], 1, 1) if opened else None for opened in readable
+    ]

@@ -108,7 +108,7 @@ CHANGE_TIMES_PATTERN = r"^\s*((([01]?\d|2[0-3]):[0-5]\d)(\s*,\s*([01]?\d|2[0-3])
 # Ready-made choices, so nobody has to type a number or a time.
 CHOICE_NEVER = "Never"
 CHOICE_NO_TIME = "No set time"
-INTERVAL_MINUTES = (1, 3, 5, 10, 15, 30, 60, 120, 240, 480, 720, 1440)
+INTERVAL_MINUTES = (0.5, 1, 3, 5, 10, 15, 30, 60, 120, 240, 480, 720, 1440)
 # Art Mode can flicker on while a TV is being switched on or off.
 ART_MODE_SETTLE_SECONDS = 10
 # Handshakes an awake TV may leave hanging before the user is asked to approve it.
@@ -177,8 +177,10 @@ def parse_change_times(value: str | None) -> list[tuple[int, int]]:
     return sorted({(int(hour), int(minute)) for hour, minute in found})
 
 
-def interval_label(minutes: int) -> str:
+def interval_label(minutes: float) -> str:
     """Return minutes as people say them, such as "2 hours"."""
+    if minutes < 1:
+        return f"{round(minutes * 60)} seconds"
     if minutes == 1440:
         return "1 day"
     count, unit = (minutes // 60, "hour") if minutes % 60 == 0 else (minutes, "minute")

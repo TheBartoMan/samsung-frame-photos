@@ -27,6 +27,7 @@ def _make(hass, kind, **options):
         ({"slideshow_enabled": False, "slideshow_interval": 5}, "Never"),
         ({"slideshow_enabled": True, "slideshow_interval": 0}, "Never"),
         ({"slideshow_enabled": True}, "15 minutes"),
+        ({"slideshow_enabled": True, "slideshow_interval": 0.5}, "30 seconds"),
         ({"slideshow_enabled": True, "slideshow_interval": 3}, "3 minutes"),
         ({"slideshow_enabled": True, "slideshow_interval": 60}, "1 hour"),
         ({"slideshow_enabled": True, "slideshow_interval": 1440}, "1 day"),

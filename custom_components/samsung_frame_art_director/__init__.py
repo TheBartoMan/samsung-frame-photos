@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
@@ -970,10 +971,15 @@ async def _async_show_from_folder(entry: SamsungFrameConfigEntry, folder: str | 
     show = entry.runtime_data.show
     success = await show.async_show_next(folder)
     if success:
-        try:
-            await show.async_cleanup(_cleanup_params(entry))
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("Tidying the TV failed: %s", err)
+        runtime = entry.runtime_data
+        quick = entry.options.get(CONF_SLIDESHOW_INTERVAL, DEFAULT_SLIDESHOW_INTERVAL) < 2
+        # Tidying takes several seconds: not with every photo when they change quickly.
+        if not quick or runtime.tidied is None or time.monotonic() - runtime.tidied > 300:
+            runtime.tidied = time.monotonic()
+            try:
+                await show.async_cleanup(_cleanup_params(entry))
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("Tidying the TV failed: %s", err)
         show.prepare_soon()
     return success
 

@@ -64,6 +64,8 @@ BORDER = 150
 ROW_HEIGHT = SCREEN[1] - 2 * BORDER
 # Never keep less than this much of a photo's width or height.
 MIN_KEEP = 0.6
+# The least width to keep. No search finds everyone, so never trim the sides by more.
+MIN_WIDTH = 0.75
 # Share of a photo that rounding may shave off the space kept for people.
 CROP_SLACK = 0.005
 # Photos at least this wide fill the screen well enough alone.
@@ -75,6 +77,16 @@ EVERYTHING = (0.0, 0.0, 1.0, 1.0)
 WHOLE_FOLDER = "whole"
 # Photos searched for people in one go, so a showing never waits long.
 SEARCH_BATCH = 8
+# The search for people is slower. Its version makes better ones look again.
+PEOPLE_BATCH = 2
+PEOPLE_VERSION = 2
+# Photos taken no more than this far apart belong to one event, such as a holiday.
+EVENT_DAYS = 3
+EVENT_KM = 300
+SAME_PLACE_KM = 50
+# What mixing events costs, on the scale of look_distance.
+OTHER_EVENT = 60.0
+OTHER_TIME_SAME_PLACE = 25.0
 # Photos weighed up against each other when matching, which keeps big folders quick.
 MATCH_WINDOW = 600
 MATCH_TRIES = 40000
@@ -135,6 +147,9 @@ class Photo:
     people: tuple[float, float, float, float] | None = None
     # How it looks overall: lightness, strength of colour, green-red, blue-yellow.
     look: tuple[float, float, float, float] | None = None
+    # Where it was taken (latitude, longitude), and the event it belongs to.
+    place: tuple[float, float] | None = None
+    event: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,7 +292,9 @@ def row_widths(shapes: list[float], people: list[tuple[float, float, float, floa
             return None
         widths = [width / kept for width in full]
     else:
-        needs = [width * max(MIN_KEEP, box[2] - box[0]) for width, box in zip(full, boxes, strict=True)]
+        needs = [
+            width * max(MIN_WIDTH, box[2] - box[0]) for width, box in zip(full, boxes, strict=True)
+        ]
         even = space / len(shapes)
         if all(need <= even <= width for need, width in zip(needs, full, strict=True)):
             widths = [even] * len(shapes)
@@ -389,6 +406,42 @@ def _taken(image, fallback: float) -> float:
         return fallback
 
 
+def _place(image) -> tuple[float, float] | None:
+    """Return where the photo was taken, if it says."""
+    try:
+        gps = image.getexif().get_ifd(0x8825)
+
+        def degrees(value, ref: str) -> float:
+            total = sum(float(part) / 60**index for index, part in enumerate(value))
+            return round(-total if str(ref).upper()[:1] in ("S", "W") else total, 3)
+
+        place = degrees(gps[2], gps[1]), degrees(gps[4], gps[3])
+        return place if place != (0, 0) and abs(place[0]) <= 90 and abs(place[1]) <= 180 else None
+    except Exception:  # noqa: BLE001 - many photos carry no place
+        return None
+
+
+def _km(one: tuple[float, float], other: tuple[float, float]) -> float:
+    """Return the distance between two places."""
+    (lat1, lon1), (lat2, lon2) = ((math.radians(a), math.radians(b)) for a, b in (one, other))
+    half = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return 12742 * math.asin(min(1.0, math.sqrt(half)))
+
+
+def with_events(photos: list[Photo]) -> list[Photo]:
+    """Sort photos into events: days that follow on from each other, in one part of the world."""
+    events: dict[str, int] = {}
+    number, before, place = 0, None, None
+    for photo in sorted(photos, key=lambda photo: (photo.taken, photo.rel)):
+        apart = before is not None and photo.taken - before > EVENT_DAYS * 86400
+        moved = place is not None and photo.place is not None and _km(place, photo.place) > EVENT_KM
+        if apart or moved:
+            number, place = number + 1, None
+        events[photo.rel] = number
+        before, place = photo.taken, photo.place or place
+    return [replace(photo, event=events[photo.rel]) for photo in photos]
+
+
 def _fits(photos: Iterable[Photo]) -> bool:
     """Say whether photos can share the screen without cutting anyone out."""
     photos = list(photos)
@@ -425,9 +478,19 @@ def look_distance(one: Photo, other: Photo) -> float:
     return math.sqrt(light**2 + strength**2 + 2 * (red**2 + yellow**2))
 
 
+def distance(one: Photo, other: Photo) -> float:
+    """Say how badly two photos go together: first by event, then by look."""
+    look = look_distance(one, other)
+    if one.event == other.event or one.event is None or other.event is None:
+        return look
+    if one.place and other.place and _km(one.place, other.place) <= SAME_PLACE_KM:
+        return look + OTHER_TIME_SAME_PLACE
+    return look + OTHER_EVENT
+
+
 def _clash(photos: Iterable[Photo]) -> float:
-    """Return how far apart the two least alike photos of a group are."""
-    return max((look_distance(*pair) for pair in itertools.combinations(photos, 2)), default=0.0)
+    """Return how badly the two least suited photos of a group go together."""
+    return max((distance(*pair) for pair in itertools.combinations(photos, 2)), default=0.0)
 
 
 def _company(
@@ -440,7 +503,7 @@ def _company(
     """
 
     def rank(other: Photo):
-        return look_distance(photo, other) + extra(other), abs(other.taken - photo.taken), other.rel
+        return distance(photo, other) + extra(other), abs(other.taken - photo.taken), other.rel
 
     near = heapq.nsmallest(NEAREST, others, key=rank)
     choices = sorted(
@@ -451,14 +514,14 @@ def _company(
 
 
 def match_photos(photos: list[Photo], size: int) -> tuple[list[tuple[Photo, ...]], list[Photo]]:
-    """Group photos that look alike, and return any left over.
+    """Group photos of one event that look alike, and return any left over.
 
     Starts from the darkest, then swaps photos between groups for as long as
     that makes the worst-matched of them better.
     """
 
     def order(photo: Photo):
-        return photo.look[0] if photo.look else 0.0, photo.taken, photo.rel
+        return photo.event or 0, photo.look[0] if photo.look else 0.0, photo.taken, photo.rel
 
     waiting = sorted(photos, key=order)
     groups: list[list[Photo]] = []
@@ -488,7 +551,7 @@ def match_photos(photos: list[Photo], size: int) -> tuple[list[tuple[Photo, ...]
         )
         for (one, i), (two, j) in round_of:
             tries += 1
-            if one is two or (one[i].look is None and two[j].look is None):
+            if one is two:
                 continue
             touched = [group for group in (one, two) if group is not loose]
             before = sum(_clash(group) ** 2 for group in touched)
@@ -516,8 +579,8 @@ class FolderFramer:
         self._find_people = find_people
         self.pending = 0
         self._lock = threading.RLock()
-        # rel -> (size, mtime_ns, portrait, taken, shape); None marks an unreadable file
-        self._seen: dict[str, tuple[int, int, bool | None, float, float]] = {}
+        # rel -> (size, mtime_ns, portrait, taken, shape, place); None marks an unreadable file
+        self._seen: dict[str, tuple] = {}
         self._state = self._read_state()
 
     # -- saved state -------------------------------------------------------
@@ -578,22 +641,22 @@ class FolderFramer:
                 if known[2] is None:
                     continue
                 changed = max(stat.st_mtime, stat.st_ctime)
-                photos.append(Photo(rel, path, known[0], known[1], changed, known[2], known[3], known[4]))
+                photos.append(Photo(rel, path, known[0], known[1], changed, known[2], known[3], known[4], place=known[5]))
         self._seen = {rel: value for rel, value in self._seen.items() if rel in present}
         return sorted(photos, key=lambda photo: photo.rel)
 
     @staticmethod
-    def _probe(path: str, modified: float) -> tuple[bool | None, float, float]:
-        """Read only the header: is it a portrait, and when was it taken?"""
+    def _probe(path: str, modified: float) -> tuple[bool | None, float, float, tuple[float, float] | None]:
+        """Read only the header: is it a portrait, and when and where was it taken?"""
         try:
             with _open(path) as image:
                 width, height = image.size
                 if image.getexif().get(0x0112) in (5, 6, 7, 8):
                     width, height = height, width
-                return width / height < PORTRAIT_RATIO, _taken(image, modified), width / height
+                return width / height < PORTRAIT_RATIO, _taken(image, modified), width / height, _place(image)
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Skipping %s: it could not be read (%s)", os.path.basename(path), err)
-            return None, modified, 1.0
+            return None, modified, 1.0, None
 
     # -- planning ----------------------------------------------------------
     def plan(self, settings: FrameSettings, new_round: bool = False) -> list[Item]:
@@ -606,7 +669,7 @@ class FolderFramer:
             if not settings.framed or settings.together < 2:
                 return [Item((photo,)) for photo in photos]
             before = json.dumps(self._state, sort_keys=True)
-            photos = self._with_looks(self._with_people(photos))
+            photos = with_events(self._with_looks(self._with_people(photos)))
             ready = [photo for photo in photos if photo.rel in self._state["people"] or not self._find_people]
             settled = time.time() - max(photo.changed for photo in photos) >= SETTLE_SECONDS
             items = self._arrange(ready, settings.together, settled and not self.pending, new_round)
@@ -682,7 +745,8 @@ class FolderFramer:
     @staticmethod
     def _contents(photos: list[Photo]) -> str:
         """Sum up which photos there are, to notice when that changes."""
-        return hashlib.sha256(json.dumps([[p.rel, p.size, p.mtime_ns] for p in photos]).encode()).hexdigest()[:16]
+        facts = ["events", *([p.rel, p.size, p.mtime_ns] for p in photos)]  # the word marks how they are matched
+        return hashlib.sha256(json.dumps(facts).encode()).hexdigest()[:16]
 
     def _with_looks(self, photos: list[Photo]) -> list[Photo]:
         """Add how bright and colourful each photo is, a few new ones each time."""
@@ -709,9 +773,11 @@ class FolderFramer:
                 del known[photo.rel]
         for rel in set(known) - {photo.rel for photo in photos}:
             del known[rel]
-        missing = [photo for photo in photos if photo.rel not in known]
+        # What an earlier version found stays in use until this one has looked.
+        missing = [p for p in photos if p.rel not in known or known[p.rel][3:] != [PEOPLE_VERSION]]
+        missing.sort(key=lambda photo: photo.rel in known)
         if missing and self._find_people:
-            batch, missing = missing[:SEARCH_BATCH], missing[SEARCH_BATCH:]
+            batch, missing = missing[:PEOPLE_BATCH], missing[PEOPLE_BATCH:]
             try:
                 found = self._find_people([photo.path for photo in batch])
             except Exception as err:  # noqa: BLE001 - never risk cutting people out
@@ -719,7 +785,7 @@ class FolderFramer:
                 self._find_people = None
             else:
                 for photo, people in zip(batch, found, strict=True):
-                    known[photo.rel] = [photo.size, photo.mtime_ns, list(people) if people else None]
+                    known[photo.rel] = [photo.size, photo.mtime_ns, list(people) if people else None, PEOPLE_VERSION]
         self.pending = len(missing) if self._find_people else 0
 
         def keep(photo: Photo):
@@ -769,7 +835,7 @@ class FolderFramer:
                 try:
                     load_photo(photo.path)
                 except Exception:  # noqa: BLE001
-                    self._seen[photo.rel] = (photo.size, photo.mtime_ns, None, photo.taken, photo.shape)
+                    self._seen[photo.rel] = (photo.size, photo.mtime_ns, None, photo.taken, photo.shape, None)
                     _LOGGER.warning("Skipping %s: it could not be read", photo.rel)
 
     # -- identity ----------------------------------------------------------
